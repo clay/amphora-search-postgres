@@ -310,7 +310,10 @@ What every install that adopts the package gets the same way:
 - Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`.
 - Normalized subfields (`asciifolding`, `lowercase`) are normalized at write time, and query values the same way.
 - A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match.
-- Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset.
+- Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset; a `gt` or `lte` date that leaves out its time means its last millisecond, and adding months stops at the month's last day.
+- Dates are read with the query's `format`, else the field's mapping format, and a number is read as its text. An epoch value with a time zone other than UTC is refused, as Elasticsearch refuses it.
+- A number field with several values matches a range when one value is within every bound, and sorts by its values as the sort's `mode` says (the smallest ascending, the largest descending, by default).
+- `exists` matches any value but null and empty arrays, including text with no words.
 - Missing values sort last in both directions, with Elasticsearch's stand-in sort values; keywords sort byte by byte.
 - `search_after` is strictly after the cursor, so ties at the cursor are skipped.
 - `hits.total` is exact, `_score` and `max_score` are null under a field sort, and each hit carries `sort` when the request sorted.
@@ -340,6 +343,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | `must_not` written as `NOT COALESCE(clause, false)` is guessed at 50% per clause, so many excluded tags led to full scans. | `must_not` is written `(clause) IS NOT TRUE`: the same truth table, estimated from the clause's own statistics. | Same answers. |
 | A query with no sort ranks text matches by relevance, and Elasticsearch puts shorter fields first. | In query context a text match ranks by Postgres's `ts_rank` normalized by length (shorter first), flagged `approximate`; filter context keeps equal scores. | The same first record in the cases checked; ties between identical names remain. |
 | A report sorting by the date expression can't use a stored date column's index. | Parity reports sort by the stored date column where one is declared. | None. |
+| A date field holding several dates. | The writer stores the first date, and ranges and sorts read it. | Can differ: Elasticsearch ranges over every date and sorts by the smallest or largest. Rare in Clay documents. |
 
 ## Development
 

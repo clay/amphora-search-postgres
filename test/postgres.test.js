@@ -14,21 +14,21 @@ const fixtures = require('./fixtures/indices');
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 const ARTICLES = [
   { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
-    feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen' },
+    feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7 },
   { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
-    feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release' },
+    feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000 },
   { id: 'a3', site: 'news', subsite: 'news-local', tags: ['tv'], date: '2026-11-25T09:00:00Z',
     canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story' },
   { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
     crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion' },
-  { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all' },
+  { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—' },
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
-    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug' },
+    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500' },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
-    authors: 'JANE DOE', headline: 'Date only' },
+    authors: 'JANE DOE', headline: 'Date only', teaser: '' },
   { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
     canonicalUrl: 'http://www.example.net/a9.html', crosspost: { shopping: 'true' }, feeds: { newsfeed: [true], rss: 'false' },
-    normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases' }
+    normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases', wordCount: [2, 10] }
 ];
 
 /**
@@ -133,6 +133,13 @@ const CASES = [
   ['secondary attribution, normalized', articleBool({ filter: { match_phrase: { 'secondaryAttribution.normalized': 'Pat Lee' } } }), ['a9']],
   ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
     ['a9', 'a1']],
+  ['numeric range matches any one of several values', articleBool({ filter: { range: { wordCount: { gte: 5 } } } }, NEWEST), ['a1', 'a9']],
+  ['numeric range needs one value within every bound', articleBool({ filter: { range: { wordCount: { gte: 3, lte: 5 } } } }), []],
+  ['sort by the largest of several numbers', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ wordCount: 'desc' }] }),
+    ['a9', 'a1']],
+  ['date range reads the field\'s own format', articleBool({ filter: { range: { modifiedAt: { lte: '1700000000' } } } }), ['a2']],
+  ['date range reads a number with the field\'s format too', articleBool({ filter: { range: { modifiedAt: { gt: 1700000000 } } } }), ['a6']],
+  ['exists counts text with no words', articleBool({ filter: { exists: { field: 'teaser' } } }), ['a5', 'a7']],
   ['sort by the smallest of several tags', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } }, { sort: [{ tags: 'asc' }] }),
     ['a1', 'a4', 'a7']],
   ['sort by the largest of several tags, as the mode asks', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } },
