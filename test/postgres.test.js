@@ -106,6 +106,10 @@ const CASES = [
     must_not: [{ prefix: { canonicalUrl: 'http://www.example.com/press' } }] }, NEWEST), ['a1', 'a6', 'a3', 'a5']],
   ['range now-2d', articleBool({ filter: { range: { date: { gte: 'now-2d' } } } }, NEWEST), ['a1', 'a6', 'a3', 'a2']],
   ['range now-1d/d rounds to day start', articleBool({ filter: { range: { date: { gte: 'now-1d/d', lte: 'now' } } } }, NEWEST), ['a3', 'a2']],
+  ['range lte a date includes that whole day', articleBool({ filter: { range: { date: { lte: '2026-11-24' } } } }, NEWEST),
+    ['a2', 'a4', 'a7', 'a9']],
+  ['range gte a date-only bound in a time zone starts at its local midnight', articleBool({ filter: { range: { date: {
+    gte: '2026-11-25', time_zone: '-10:00' } } } }, NEWEST), ['a1', 'a6']],
   ['boolean term matches "true" string', articleBool({ filter: { term: { 'featureTypes.feature': true } } }), ['a4']],
   ['dynamic boolean', articleBool({ filter: { term: { 'crosspost.news': true } } }), ['a4']],
   ['normalized author', articleBool({ filter: { match_phrase: { 'authors.normalized': 'Jane Doe' } } }, NEWEST), ['a1', 'a7']],
@@ -257,6 +261,22 @@ describe('postgres', function () {
       } };
 
       expect(await ids(engine, query)).to.eql(['a1', 'a6', 'a3', 'a2', 'a5']);
+    });
+
+    it('apply a function_score\'s boost_mode before its min_score', async () => {
+      /**
+       * A match_all function_score weighting every document 2, with a minimum score.
+       *
+       * @param {number} minScore - the minimum
+       * @returns {Object} the request
+       */
+      function summed(minScore) {
+        return { index: 'articles', body: { query: { function_score: { query: { match_all: {} }, functions: [{ weight: 2 }],
+          score_mode: 'max', boost_mode: 'sum', min_score: minScore } } } };
+      }
+
+      expect(await ids(engine, summed(3))).to.eql(['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a9']);
+      expect(await ids(engine, summed(3.5))).to.eql([]);
     });
 
     it('page with search_after strictly after the cursor, skipping ties as Elasticsearch does', async () => {
