@@ -21,7 +21,8 @@ function indices() {
         { field: 'syndicatedUrl', as: 'exists' }, 'authors.normalized', 'secondaryAttribution.normalized',
         { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }
       ],
-      arrayPrefix: false
+      arrayPrefix: false,
+      multiValuedDates: ['eventDates']
     },
     authors: {
       mapping: MAPPINGS.authors,

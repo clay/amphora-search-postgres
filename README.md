@@ -134,6 +134,7 @@ Builds one engine. Nothing is shared between two engines in one process.
 |---|---|
 | `mapping` | The index's Elasticsearch mapping, as amphora-search reads it (`{ settings, _doc: { dynamic, properties } }`). `readMappings(dir)` reads a folder of them. |
 | `singleValued` | Keyword fields that never hold an array. They are compared as plain text, so an index on `doc->>'field'` (or a stored column) serves them. |
+| `multiValuedDates` | Date fields that can hold several dates. The writer keeps every date and queries read them all. Other date fields keep their first date, which an index or a stored column can serve; the writer logs and counts (`severalDates`) any document where such a field holds several. |
 | `columns` | Stored columns (see [Stored columns](#stored-columns)). |
 | `arrayPrefix` | `false` refuses `prefix` queries on multi-valued keyword fields, which no index serves on a big table, so Elasticsearch keeps answering them. |
 | `dateField` | The date field that orders documents newest first, for parity reports. Default `date` when the mapping has one. |
@@ -335,7 +336,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
 | Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
 | Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
-| `more_like_this`, `multi_match` (with or without fuzziness), `nested`, `geo_*`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
 | Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
 | Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
 | An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |
@@ -346,7 +347,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | `must_not` written as `NOT COALESCE(clause, false)` is guessed at 50% per clause, so many excluded tags led to full scans. | `must_not` is written `(clause) IS NOT TRUE`: the same truth table, estimated from the clause's own statistics. | Same answers. |
 | A query with no sort ranks text matches by relevance, and Elasticsearch puts shorter fields first. | In query context a text match ranks by Postgres's `ts_rank` normalized by length (shorter first), flagged `approximate`; filter context keeps equal scores. | The same first record in the cases checked; ties between identical names remain. |
 | A report sorting by the date expression can't use a stored date column's index. | Parity reports sort by the stored date column where one is declared. | None. |
-| A date field holding several dates. | The writer stores the first date, and ranges and sorts read it. | Can differ: Elasticsearch ranges over every date and sorts by the smallest or largest. Rare in Clay documents. |
+| A date field holding several dates: one stored date per field keeps date ranges and sorts on their index. | Declare the field in `multiValuedDates`: the writer keeps every date, a range matches when one date is within every bound, and sorts use the smallest or largest. An undeclared field keeps its first date, and the writer logs and counts each document that holds several. | Same answers once declared. |
 
 ## Development
 

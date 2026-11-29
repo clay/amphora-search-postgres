@@ -37,6 +37,8 @@ _doc:
     modifiedAt:
       type: date
       format: epoch_second
+    eventDates:
+      type: date
     canonicalUrl:
       type: keyword
     section:
