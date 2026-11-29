@@ -1,0 +1,456 @@
+'use strict';
+
+// Runs the engine against a real Postgres (PGlite, Postgres compiled to WebAssembly): migrations, the copy, the
+// translated queries with and without stored columns, query plans, and a backfill and repair from Clay's tables.
+// Expected answers are written from Elasticsearch's semantics.
+
+const expect = require('chai').expect;
+const { PGlite } = require('@electric-sql/pglite');
+const searchPostgres = require('..');
+const translator = require('../lib/translator');
+const values = require('../lib/values');
+const fixtures = require('./fixtures/indices');
+
+const NOW = Date.parse('2026-11-25T12:00:00Z');
+const ARTICLES = [
+  { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
+    feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen' },
+  { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
+    feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release' },
+  { id: 'a3', site: 'news', subsite: 'news-local', tags: ['tv'], date: '2026-11-25T09:00:00Z',
+    canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story' },
+  { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
+    crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion' },
+  { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all' },
+  { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
+    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug' },
+  { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
+    authors: 'JANE DOE', headline: 'Date only' },
+  { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
+    canonicalUrl: 'http://www.example.net/a9.html', crosspost: { shopping: 'true' }, feeds: { newsfeed: [true], rss: 'false' },
+    normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases' }
+];
+
+/**
+ * A `pg`-shaped driver over one PGlite database.
+ *
+ * @param {PGlite} db - the database
+ * @returns {Object} `{ Pool, Client }`
+ */
+function pgliteDriver(db) {
+  /**
+   * Runs SQL the way `pg` does: a file of several statements without parameters, or one statement with them.
+   *
+   * @param {string} sql - the SQL
+   * @param {Array} [params] - its parameters
+   * @returns {Promise<Object>} `{ rows }`
+   */
+  function query(sql, params) {
+    if (!params && /;\s*\S/.test(sql.trim().replace(/;\s*$/, ''))) {
+      return db.exec(sql).then(results => results[results.length - 1] || { rows: [] });
+    }
+
+    return db.query(sql, params || []);
+  }
+
+  /**
+   * A pool over the one connection.
+   */
+  function Pool() {
+    this.query = query;
+    this.on = () => {};
+    this.end = () => Promise.resolve();
+    this.connect = () => Promise.resolve({ query, release: () => {} });
+  }
+
+  /**
+   * A client over the one connection.
+   */
+  function Client() {
+    this.query = query;
+    this.connect = () => Promise.resolve();
+    this.end = () => Promise.resolve();
+  }
+
+  return { Pool, Client };
+}
+
+/**
+ * An articles request whose query is one bool.
+ *
+ * @param {Object} clauses - the bool's sections
+ * @param {Object} [rest] - the rest of the body
+ * @returns {Object} the request
+ */
+function articleBool(clauses, rest = {}) {
+  return { index: 'articles', type: '_doc', body: Object.assign({ query: { bool: clauses } }, rest) };
+}
+
+/**
+ * Within one site, or cross-posted to it, as a site's list components ask.
+ *
+ * @param {string} site - the site
+ * @returns {Object} the filter clause
+ */
+function siteOrCrosspost(site) {
+  return { bool: { should: [{ term: { [`crosspost.${site}`]: true } }, { term: { site } }], minimum_should_match: 1 } };
+}
+
+const NO_SUBSITE = { exists: { field: 'subsite' } };
+const NEWEST = { sort: [{ date: 'desc' }] };
+const CASES = [
+  ['site, no subsite, date desc', articleBool({ filter: { term: { site: 'news' } }, must_not: [NO_SUBSITE] }, NEWEST), ['a1', 'a6', 'a2', 'a5']],
+  ['site + crossposts', articleBool({ must_not: [NO_SUBSITE], filter: siteOrCrosspost('news') }, NEWEST), ['a1', 'a6', 'a2', 'a4', 'a5']],
+  ['terms on tags, scalar tags too', articleBool({ filter: { terms: { tags: ['fashion', 'drama'] } } }, { sort: [{ date: 'asc' }] }), ['a4', 'a6']],
+  ['must_not prefix keeps docs', articleBool({ filter: { term: { site: 'news' } },
+    must_not: [{ prefix: { canonicalUrl: 'http://www.example.com/press' } }] }, NEWEST), ['a1', 'a6', 'a3', 'a5']],
+  ['range now-2d', articleBool({ filter: { range: { date: { gte: 'now-2d' } } } }, NEWEST), ['a1', 'a6', 'a3', 'a2']],
+  ['range now-1d/d rounds to day start', articleBool({ filter: { range: { date: { gte: 'now-1d/d', lte: 'now' } } } }, NEWEST), ['a3', 'a2']],
+  ['boolean term matches "true" string', articleBool({ filter: { term: { 'featureTypes.feature': true } } }), ['a4']],
+  ['dynamic boolean', articleBool({ filter: { term: { 'crosspost.news': true } } }), ['a4']],
+  ['normalized author', articleBool({ filter: { match_phrase: { 'authors.normalized': 'Jane Doe' } } }, NEWEST), ['a1', 'a7']],
+  ['unmapped field matches nothing', articleBool({ filter: { term: { slug: 'unmapped-slug' } } }), []],
+  ['must_not on unmapped keeps all of site', articleBool({ filter: { term: { site: 'politics' } }, must_not: [{ term: { slug: 'x' } }] }), ['a7']],
+  ['exists on empty string keyword', articleBool({ filter: { exists: { field: 'syndicatedUrl' } } }), ['a6']],
+  ['match on text field', articleBool({ filter: { match: { headline: 'spider man' } } }), ['a1']],
+  ['ids', articleBool({ filter: { ids: { values: ['a2', 'a7', 'nope'] } } }, NEWEST), ['a2', 'a7']],
+  ['should with minimum_should_match 2', articleBool({ should: ['tv', 'comedy', 'drama'].map(tag => ({ term: { tags: tag } })),
+    minimum_should_match: 2 }, NEWEST), ['a1', 'a6']],
+  ['every should clause required', articleBool({ should: [{ match: { tags: 'tv' } }, { match: { tags: 'drama' } }],
+    minimum_should_match: 2 }, NEWEST), ['a6']],
+  ['must_not on a bool needing every should clause', articleBool({ filter: { term: { site: 'news' } }, must_not: [NO_SUBSITE,
+    { bool: { should: [{ term: { tags: 'tv' } }, { term: { tags: 'comedy' } }], minimum_should_match: 2 } }] }, NEWEST), ['a6', 'a2', 'a5']],
+  ['filter-context bool should needs one', articleBool({ filter: { bool: { should: [{ term: { tags: 'movies' } },
+    { term: { tags: 'politics' } }] } } }, { sort: [{ date: 'asc' }] }), ['a7', 'a5']],
+  ['crosspost "true" string', articleBool({ filter: { term: { 'crosspost.shopping': true } } }), ['a9']],
+  ['feed flag true, including inside an array', articleBool({ filter: { term: { 'feeds.newsfeed': true } } }, NEWEST), ['a1', 'a9']],
+  ['feed flag false keeps containment, "false" string too', articleBool({ filter: { term: { 'feeds.rss': false } } }, NEWEST), ['a2', 'a9']],
+  ['normalizedTags match', articleBool({ filter: { match: { normalizedTags: 'edge-tag' } } }), ['a9']],
+  ['secondary attribution, normalized', articleBool({ filter: { match_phrase: { 'secondaryAttribution.normalized': 'Pat Lee' } } }), ['a9']],
+  ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
+    ['a9', 'a1']],
+  ['site or crosspost, newsfeed, no subsite', articleBool({ must_not: [NO_SUBSITE],
+    filter: [siteOrCrosspost('shopping'), { term: { 'feeds.newsfeed': true } }] }, NEWEST), ['a9']]
+];
+// Without a flags column, containment on the document misses a flag stored inside an array ([true]).
+const WITHOUT_FLAG_COLUMNS = {
+  'feed flag true, including inside an array': ['a1'],
+  'site or crosspost, newsfeed, no subsite': []
+};
+
+describe('postgres', function () {
+  this.timeout(120000);
+
+  let db;
+  let engine;
+  let plain;
+  let first;
+  let second;
+
+  /**
+   * The ids one engine answers a search with.
+   *
+   * @param {Object} which - an engine
+   * @param {Object} query - the request
+   * @returns {Promise<string[]>} ids, in order
+   */
+  async function ids(which, query) {
+    return (await which.reader.search(query, { now: NOW })).hits.hits.map(hit => hit._id);
+  }
+
+  /**
+   * The plan Postgres picks for a translated search.
+   *
+   * @param {Object} query - the request
+   * @returns {Promise<string>} EXPLAIN's output
+   */
+  async function plan(query) {
+    const translation = engine.translate(query, { now: NOW });
+
+    return (await db.query(`EXPLAIN ${translation.sql}`, translation.params)).rows.map(row => row['QUERY PLAN']).join('\n');
+  }
+
+  before(async () => {
+    const driver = pgliteDriver(db = new PGlite());
+    const elastic = { put: () => Promise.resolve(), update: () => Promise.resolve(), batch: () => Promise.resolve(), del: () => Promise.resolve() };
+
+    engine = searchPostgres.create({ indices: fixtures.indices(), migrations: fixtures.MIGRATIONS, pg: { driver }, settings: { write: true } });
+    plain = searchPostgres.create({ indices: fixtures.withoutColumns(), pg: { driver }, settings: { write: true } });
+    first = await engine.migrate();
+    second = await engine.migrate();
+
+    engine.install(elastic);
+    await engine.settings.refresh();
+    for (const { id, ...doc } of ARTICLES) {
+      await elastic.put('articles', id, doc);
+    }
+    await elastic.update('articles', 'a1', { feeds: { newsfeed: true }, hasAudio: true }, false, false);
+    await elastic.update('articles', 'missing', { x: 1 }, false, false);
+    await elastic.update('articles', 'a8', { site: 'homes', canonicalUrl: 'http://www.example.net/a8.html', date: '2026-01-01' }, false, true);
+    await elastic.del('articles', 'a8');
+    await elastic.batch([{ index: { _index: 'authors', _id: 'jane-doe' } }, { name: 'Jane Doé', bio: 'Writer' },
+      { update: { _index: 'authors', _id: 'john' } }, { doc: { name: 'John', photoUrl: 'x' }, doc_as_upsert: true }]);
+  });
+
+  after(() => db && db.close());
+
+  describe('migrations', () => {
+    it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
+      const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
+
+      expect(first.applied).to.eql({ package: [1, 2], site: [1, 2, 3] });
+      expect(second.applied).to.eql({ package: [], site: [] });
+      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'package_migrations', 'products', 'schema_migrations']);
+    });
+
+    it('add each declared column as a stored column', async () => {
+      const columns = await db.query(`SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'search' AND table_name = 'articles' AND is_generated = 'ALWAYS' ORDER BY column_name`);
+
+      expect(columns.rows.map(row => row.column_name)).to.have.length(14);
+      expect(engine.checkColumns()).to.eql([]);
+    });
+  });
+
+  describe('the copy', () => {
+    it('writes what Elasticsearch stores, merges updates and precomputes dates and normalized names', async () => {
+      const a1 = (await db.query('SELECT doc, norm FROM search.articles WHERE id = $1', ['a1'])).rows[0];
+      const count = (await db.query('SELECT count(*)::int AS n FROM search.articles')).rows[0].n;
+
+      expect(a1.doc.feeds).to.eql({ rss: true, newsfeed: true });
+      expect(a1.norm.date).to.equal(values.parseDate('2026-11-25T08:00:00-05:00'));
+      expect(a1.norm['authors.normalized']).to.eql(['jane doe']);
+      expect(count).to.equal(8);
+      expect(engine.writer.stats).to.include({ put: 9, update: 4, delete: 1, failed: 0 });
+    });
+  });
+
+  describe('queries', () => {
+    CASES.forEach(([name, query, expected]) => {
+      it(`${name}, with and without stored columns`, async () => {
+        expect(await ids(engine, query)).to.eql(expected);
+        expect(await ids(plain, query)).to.eql(WITHOUT_FLAG_COLUMNS[name] || expected);
+      });
+    });
+
+    it('read stored columns wherever the query touches a declared field', () => {
+      CASES.forEach(([name, query]) => {
+        const sql = engine.translate(query, { now: NOW }).sql;
+        const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
+          .test(JSON.stringify(query.body));
+
+        expect(sql.includes('d.f_') || !touched, name).to.equal(true);
+      });
+    });
+
+    it('rank a filter-weight function_score\'s primary matches first, then the secondary ones', async () => {
+      const query = { index: 'articles', body: {
+        query: { function_score: { functions: [
+          { filter: { bool: { filter: { term: { tags: 'comedy' } } } }, weight: 20 },
+          { filter: { bool: { filter: { term: { site: 'news' } } } }, weight: 10 }
+        ], score_mode: 'max', min_score: 10 } },
+        sort: [{ _score: 'desc' }, { date: 'desc' }]
+      } };
+
+      expect(await ids(engine, query)).to.eql(['a1', 'a6', 'a3', 'a2', 'a5']);
+    });
+
+    it('page with search_after strictly after the cursor, skipping ties as Elasticsearch does', async () => {
+      const page = articleBool({ filter: { term: { site: 'news' } } }, { sort: [{ date: 'desc' }], size: 1 });
+      const result = await engine.reader.search(page, { now: NOW });
+      const next = articleBool({ filter: { term: { site: 'news' } } }, { sort: [{ date: 'desc' }], size: 1, search_after: result.hits.hits[0].sort });
+
+      expect(result.hits.hits.map(hit => hit._id)).to.eql(['a1']);
+      expect(result.hits.total).to.equal(5);
+      expect(await ids(engine, next)).to.eql(['a3']);
+    });
+
+    it('sort missing dates last, with Elasticsearch\'s stand-in sort value', async () => {
+      const result = await engine.reader.search(articleBool({ filter: { term: { site: 'news' } } }, { sort: [{ date: 'asc' }] }), { now: NOW });
+      const last = result.hits.hits[result.hits.hits.length - 1];
+
+      expect(last._id).to.equal('a5');
+      expect(last.sort[0]).to.equal(translator.MISSING_LAST_ASC);
+    });
+
+    it('filter _source and answer counts and mget', async () => {
+      const sourced = await engine.reader.search(articleBool({ filter: { ids: { values: ['a1'] } } },
+        { _source: { include: ['canonicalUrl', 'feeds.rss'] } }), { now: NOW });
+      const docs = await engine.reader.mget('authors', ['jane-doe', 'nobody'], ['name']);
+
+      expect(sourced.hits.hits[0]._source).to.eql({ canonicalUrl: 'http://www.example.com/article/a1.html', feeds: { rss: true } });
+      expect(await engine.reader.count({ index: 'articles', body: { query: { term: { tags: 'tv' } } } })).to.equal(4);
+      expect(docs.docs.map(doc => doc.found)).to.eql([true, false]);
+      expect(docs.docs[0]._source).to.eql({ name: 'Jane Doé' });
+    });
+  });
+
+  describe('author lookups', () => {
+    before(async () => {
+      const people = [['ana', 'Ana Lima-Torres'], ['theo', 'Theo Park-Ellison'], ['rosa', 'Rosa-Maria Quint'], ['zz-sam', 'Sam Rivera'],
+        ['aa-alex', 'Alex Kim, Sam Rivera'], ['zz-morgan', 'Morgan'], ['aa-casey', 'Casey Morgan'], ['ab-riley', 'Riley Morgan']];
+
+      for (const [id, name] of people) {
+        await engine.writer.put('authors', id, { name });
+      }
+    });
+
+    /**
+     * A byline lookup: the author whose name matches a phrase.
+     *
+     * @param {string} name - the phrase
+     * @returns {Object} the request
+     */
+    function byline(name) {
+      return { index: 'authors', body: { query: { bool: { must: [{ match_phrase: { name: { query: name } } }] } } } };
+    }
+
+    it('match a normalized name exactly', async () => {
+      expect(await ids(engine, { index: 'authors', body: { query: { term: { 'name.normalized': 'jane doe' } } } })).to.eql(['jane-doe']);
+    });
+
+    it('match a name phrase through the stored column, as without it', async () => {
+      expect(engine.translate(byline('Jane Doé')).sql).to.include('d.f_name_tsv');
+      expect(await ids(engine, byline('Jane Doé'))).to.eql(['jane-doe']);
+      expect(await ids(plain, byline('Jane Doé'))).to.eql(['jane-doe']);
+    });
+
+    it('find hyphenated names, which Postgres indexes whole as well as in parts', async () => {
+      for (const [name, id] of [['Ana Lima-Torres', 'ana'], ['Theo Park-Ellison', 'theo'], ['Rosa-Maria Quint', 'rosa'], ['Park-Ellison', 'theo']]) {
+        expect(await ids(engine, byline(name)), name).to.eql([id]);
+        expect(await ids(plain, byline(name)), `${name} without the column`).to.eql([id]);
+      }
+    });
+
+    it('rank the shorter, exact name first, as Elasticsearch\'s relevance does', async () => {
+      expect((await ids(engine, byline('Sam Rivera')))[0]).to.equal('zz-sam');
+      expect((await ids(engine, byline('Morgan')))[0]).to.equal('zz-morgan');
+    });
+  });
+
+  describe('plans on a filled table', () => {
+    before(async () => {
+      await db.exec(`INSERT INTO search.articles (id, doc, norm)
+        SELECT 'gen' || g, jsonb_build_object('site', CASE WHEN g % 20 = 0 THEN 'shopping' WHEN g % 4 = 0 THEN 'news' ELSE 'politics' END,
+            'tags', jsonb_build_array('t' || (g % 500)), 'feeds', jsonb_build_object('newsfeed', g % 100 <> 0),
+            'crosspost', CASE WHEN g % 50 = 0 THEN jsonb_build_object('shopping', true) ELSE '{}'::jsonb END,
+            'canonicalUrl', 'http://www.example.com/' || g || '.html'),
+          jsonb_build_object('date', 1700000000000 + g * 1000, 'authors.normalized', jsonb_build_array('author ' || (g % 3000)))
+        FROM generate_series(1, 60000) AS g; ANALYZE search.articles;`);
+    });
+
+    it('use indexes for a site\'s newsfeed and an author\'s page', async () => {
+      const newsfeed = await plan(articleBool({ must_not: [NO_SUBSITE], filter: [siteOrCrosspost('shopping'), { term: { 'feeds.newsfeed': true } }] },
+        { sort: [{ date: 'desc' }], size: 10 }));
+      const author = await plan(articleBool({ filter: { match_phrase: { 'authors.normalized': 'Author 7' } } }, NEWEST));
+
+      expect(newsfeed).not.to.include('Seq Scan');
+      expect(author).to.include('articles_f_authors_normalized_idx');
+    });
+
+    it('answer a list needing every one of its tags from the tag index', async () => {
+      const text = await plan(articleBool({ should: [{ match: { tags: 't7' } }, { match: { tags: 't8' } }], minimum_should_match: 2 },
+        { sort: [{ date: 'desc' }], size: 10 }));
+
+      expect(text).to.include('articles_f_tags_idx');
+      expect(text).not.to.include('Seq Scan');
+    });
+
+    it('walk the date index when many tags are excluded', async () => {
+      const excluded = [];
+
+      for (let n = 1; n <= 19; n++) {
+        excluded.push({ match: { tags: `t${n}` } });
+      }
+
+      const text = await plan(articleBool({ must_not: [NO_SUBSITE].concat(excluded), filter: siteOrCrosspost('news') },
+        { sort: [{ date: 'desc' }], size: 10 }));
+
+      expect(text).to.include('articles_f_date_idx');
+      expect(text).not.to.include('Seq Scan');
+    });
+  });
+
+  describe('backfill and repair from Clay\'s tables', () => {
+    /**
+     * Publishes or unpublishes a page with one product on it.
+     *
+     * @param {string} page - the page's draft id
+     * @param {string} product - the product's instance id
+     * @param {boolean} published - whether the draft row says published
+     * @returns {Promise} resolves once stored
+     */
+    async function page(page, product, published) {
+      await db.query(`INSERT INTO public.pages (id, data, meta) VALUES ($1, '{}', $2), ($3, $4, '{}')
+        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, meta = EXCLUDED.meta`, [
+        page, JSON.stringify({ published, publishTime: new Date().toISOString() }),
+        `${page}@published`, JSON.stringify({ main: [`example.com/_components/product/instances/${product}@published`] })
+      ]);
+    }
+
+    /**
+     * Builds product documents from published pages, two pages at a time.
+     *
+     * @param {Object} params - `{ client, after, since, until }`
+     * @returns {Promise<Object>} `{ items, next, read }`
+     */
+    async function documents({ client, after, since, until }) {
+      const pages = await searchPostgres.clay.publishedPages(client, { after: after || '', since, until, limit: 2 });
+      const refs = pages.flatMap(published => searchPostgres.clay.pageRefs(published.data).map(ref => ({ ref, pageUri: published.id })));
+      const rows = refs.length ? await searchPostgres.clay.componentRows(client, 'product', refs.map(item => item.ref)) : [];
+      const data = new Map(rows.map(row => [row.id, row.data]));
+
+      return {
+        items: refs.map(({ ref, pageUri }) => data.has(ref) ? { id: ref, doc: Object.assign({ pageUri }, data.get(ref)) } : { id: ref, error: 'missing' }),
+        next: pages.length < 2 ? null : pages[pages.length - 1].draftId,
+        read: pages.length
+      };
+    }
+
+    let products;
+
+    before(async () => {
+      const indices = fixtures.indices();
+
+      indices.products.source = Object.assign({ documents }, searchPostgres.clay.unpublishedSweep('pageUri'));
+      products = searchPostgres.create({ indices, migrations: fixtures.MIGRATIONS, pg: { driver: pgliteDriver(db) }, settings: { reconcile: true } });
+
+      await db.exec(`CREATE TABLE public.pages (id text PRIMARY KEY, data jsonb, meta jsonb);
+        CREATE SCHEMA components; CREATE TABLE components."product" (id text PRIMARY KEY, data jsonb);`);
+      await db.query(`INSERT INTO components."product" (id, data) VALUES
+        ('example.com/_components/product/instances/x1@published', '{"title": "Kettle", "tags": ["kitchen"]}'),
+        ('example.com/_components/product/instances/x2@published', '{"title": "Lamp", "tags": ["home"]}'),
+        ('example.com/_components/product/instances/x3@published', '{"title": "Chair", "tags": ["home"]}')`);
+      await page('example.com/_pages/p1', 'x1', true);
+      await page('example.com/_pages/p2', 'x2', true);
+      await page('example.com/_pages/p3', 'x3', false);
+      await page('example.com/_pages/p4', 'x4', true);
+    });
+
+    it('fills an index from the site\'s source, page by page', async () => {
+      const job = await products.backfill('products');
+      const stored = await db.query('SELECT id FROM search.products ORDER BY id');
+
+      expect(job).to.include({ read: 3, written: 2, failed: 1, cursor: null });
+      expect(stored.rows.map(row => row.id)).to.eql([
+        'example.com/_components/product/instances/x1@published',
+        'example.com/_components/product/instances/x2@published'
+      ]);
+      expect(await ids(products, { index: 'products', body: { query: { term: { tags: 'kitchen' } } } }))
+        .to.eql(['example.com/_components/product/instances/x1@published']);
+    });
+
+    it('rewrites what changed and deletes what is no longer published', async () => {
+      await db.query('UPDATE components."product" SET data = \'{"title": "Kettle", "tags": ["kitchen", "sale"]}\' WHERE id LIKE \'%x1@published\'');
+      await page('example.com/_pages/p2', 'x2', false);
+      await products.writer.put('products', 'stale', { pageUri: 'example.com/_pages/p9@published' });
+
+      const run = await products.repair.runOnce({ lookbackHours: 1 });
+      const stored = await db.query('SELECT id, doc FROM search.products ORDER BY id');
+
+      expect(run).to.include({ rewritten: 1, added: 0, deleted: 2, failed: 1 });
+      expect(stored.rows.map(row => row.id)).to.eql(['example.com/_components/product/instances/x1@published']);
+      expect(stored.rows[0].doc.tags).to.eql(['kitchen', 'sale']);
+    });
+  });
+});
