@@ -1,0 +1,22 @@
+settings:
+  analysis:
+    normalizer:
+      folded:
+        type: custom
+        filter:
+          - asciifolding
+          - lowercase
+
+_doc:
+  dynamic: false
+  properties:
+    name:
+      type: text
+      fields:
+        normalized:
+          type: keyword
+          normalizer: folded
+    bio:
+      type: text
+    photoUrl:
+      type: keyword

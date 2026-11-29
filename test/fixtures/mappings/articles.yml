@@ -1,0 +1,72 @@
+settings:
+  analysis:
+    normalizer:
+      folded:
+        type: custom
+        filter:
+          - asciifolding
+          - lowercase
+
+_doc:
+  dynamic: false
+  properties:
+    headline:
+      type: text
+    teaser:
+      type: text
+    authors:
+      type: text
+      fields:
+        normalized:
+          type: keyword
+          normalizer: folded
+    secondaryAttribution:
+      type: text
+      fields:
+        normalized:
+          type: keyword
+          normalizer: folded
+    tags:
+      type: keyword
+    normalizedTags:
+      type: keyword
+    date:
+      type: date
+    publishTime:
+      type: date
+    canonicalUrl:
+      type: keyword
+    pageUri:
+      type: keyword
+    site:
+      type: keyword
+    subsite:
+      type: keyword
+    syndicatedUrl:
+      type: keyword
+    feeds:
+      type: object
+      dynamic: true
+      properties:
+        rss:
+          type: boolean
+        newsfeed:
+          type: boolean
+    crosspost:
+      type: object
+      dynamic: true
+      properties:
+        site:
+          type: boolean
+    featureTypes:
+      type: object
+      dynamic: true
+      properties:
+        feature:
+          type: boolean
+        news:
+          type: boolean
+    wordCount:
+      type: integer
+    hasAudio:
+      type: boolean

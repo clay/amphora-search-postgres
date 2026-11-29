@@ -3,6 +3,17 @@
   "version": "0.1.0",
   "description": "A Postgres read model for Clay: copies amphora-search's Elasticsearch writes into Postgres and answers the same queries, so a Clay install can move reads off Elasticsearch one index at a time.",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "lib/**/*.js",
+    "!lib/**/*.test.js",
+    "migrations/*.sql"
+  ],
+  "scripts": {
+    "lint": "eslint --max-warnings 0 .",
+    "mocha": "mocha",
+    "test": "npm run lint && npm run mocha"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/clay/amphora-search-postgres.git"
@@ -22,5 +33,20 @@
   ],
   "engines": {
     "node": ">=26.12.1"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "json-stable-stringify": "^1.1.1",
+    "pg": "^8.12.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
+    "@stylistic/eslint-plugin": "^5.10.0",
+    "chai": "^6.3.0",
+    "eslint": "^10.15.0",
+    "eslint-plugin-jsdoc": "^65.4.5",
+    "globals": "^17.13.0",
+    "mocha": "^12.0.3",
+    "sinon": "^22.1.0"
   }
 }

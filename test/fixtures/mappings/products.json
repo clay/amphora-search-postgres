@@ -1,0 +1,20 @@
+{
+  "_doc": {
+    "dynamic": false,
+    "properties": {
+      "title": { "type": "text" },
+      "tags": { "type": "keyword" },
+      "date": { "type": "date" },
+      "pageUri": { "type": "keyword" },
+      "price": { "type": "double" },
+      "snapshots": {
+        "type": "nested",
+        "properties": {
+          "timestamp": { "type": "date", "format": "epoch_millis" },
+          "price": { "type": "double" }
+        }
+      },
+      "location": { "type": "geo_point" }
+    }
+  }
+}
