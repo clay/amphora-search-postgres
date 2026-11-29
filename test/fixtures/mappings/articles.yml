@@ -39,6 +39,17 @@ _doc:
       format: epoch_second
     canonicalUrl:
       type: keyword
+    section:
+      type: keyword
+      normalizer: folded
+    contributors:
+      properties:
+        name:
+          type: keyword
+        role:
+          type: keyword
+        share:
+          type: integer
     pageUri:
       type: keyword
     site:

@@ -14,18 +14,21 @@ const fixtures = require('./fixtures/indices');
 const NOW = Date.parse('2026-11-25T12:00:00Z');
 const ARTICLES = [
   { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
-    feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7 },
+    feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7,
+    section: 'NEWS' },
   { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
-    feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000 },
+    feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000, section: 'Néws' },
   { id: 'a3', site: 'news', subsite: 'news-local', tags: ['tv'], date: '2026-11-25T09:00:00Z',
-    canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story' },
+    canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story',
+    contributors: [{ name: 'Ana', role: 'photo' }, { name: 'Ben', role: 'words', share: [40, 60] }] },
   { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
-    crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion' },
+    crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion',
+    contributors: { name: 'Cy', role: 'photo', share: 100 } },
   { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—' },
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
-    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500' },
+    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0' },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
-    authors: 'JANE DOE', headline: 'Date only', teaser: '' },
+    authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }] },
   { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
     canonicalUrl: 'http://www.example.net/a9.html', crosspost: { shopping: 'true' }, feeds: { newsfeed: [true], rss: 'false' },
     normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases', wordCount: [2, 10] }
@@ -133,8 +136,16 @@ const CASES = [
   ['secondary attribution, normalized', articleBool({ filter: { match_phrase: { 'secondaryAttribution.normalized': 'Pat Lee' } } }), ['a9']],
   ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
     ['a9', 'a1']],
-  ['numeric range matches any one of several values', articleBool({ filter: { range: { wordCount: { gte: 5 } } } }, NEWEST), ['a1', 'a9']],
-  ['numeric range needs one value within every bound', articleBool({ filter: { range: { wordCount: { gte: 3, lte: 5 } } } }), []],
+  ['numeric range matches any one of several values', articleBool({ filter: { range: { wordCount: { gte: 5 } } } }, NEWEST),
+    ['a1', 'a6', 'a9']],
+  ['numeric range needs one value within every bound', articleBool({ filter: { range: { wordCount: { gte: 3, lte: 5 } } } }), ['a6']],
+  ['numeric term matches a coerced string', articleBool({ filter: { term: { wordCount: 5 } } }), ['a6']],
+  ['keyword with its own normalizer', articleBool({ filter: { term: { section: 'news' } } }), ['a1', 'a2']],
+  ['path through an array of objects', articleBool({ filter: { term: { 'contributors.role': 'photo' } } }), ['a3', 'a4']],
+  ['one object of an array names the term', articleBool({ filter: { term: { 'contributors.name': 'Ben' } } }), ['a3']],
+  ['numbers through an array of objects', articleBool({ filter: { range: { 'contributors.share': { gte: 50 } } } }), ['a3', 'a4']],
+  ['exists through an array of objects', articleBool({ filter: { exists: { field: 'contributors.share' } } }), ['a3', 'a4']],
+  ['boolean inside an array of objects', articleBool({ filter: { term: { 'featureTypes.news': true } } }), ['a1', 'a7']],
   ['sort by the largest of several numbers', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ wordCount: 'desc' }] }),
     ['a9', 'a1']],
   ['date range reads the field\'s own format', articleBool({ filter: { range: { modifiedAt: { lte: '1700000000' } } } }), ['a2']],
@@ -147,11 +158,6 @@ const CASES = [
   ['site or crosspost, newsfeed, no subsite', articleBool({ must_not: [NO_SUBSITE],
     filter: [siteOrCrosspost('shopping'), { term: { 'feeds.newsfeed': true } }] }, NEWEST), ['a9']]
 ];
-// Without a flags column, containment on the document misses a flag stored inside an array ([true]).
-const WITHOUT_FLAG_COLUMNS = {
-  'feed flag true, including inside an array': ['a1'],
-  'site or crosspost, newsfeed, no subsite': []
-};
 
 describe('postgres', function () {
   this.timeout(120000);
@@ -213,7 +219,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'package_migrations', 'products', 'schema_migrations']);
     });
@@ -244,7 +250,7 @@ describe('postgres', function () {
     CASES.forEach(([name, query, expected]) => {
       it(`${name}, with and without stored columns`, async () => {
         expect(await ids(engine, query)).to.eql(expected);
-        expect(await ids(plain, query)).to.eql(WITHOUT_FLAG_COLUMNS[name] || expected);
+        expect(await ids(plain, query)).to.eql(expected);
       });
     });
 

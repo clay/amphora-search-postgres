@@ -198,7 +198,8 @@ Filtering on a field inside `doc` makes Postgres unpack every row it checks, and
 columns: [
   'date',                                               // a date: epoch milliseconds, newest first
   'site',                                               // a single-valued keyword: text
-  'tags',                                               // a keyword or a number: text[]
+  'tags',                                               // a keyword: text[]
+  'wordCount',                                          // a number: numeric[], strings Elasticsearch coerces included
   { field: 'authors.normalized', column: 'f_authors' }, // a normalized subfield, with a chosen column name
   'headline',                                           // a text field: its full-text form, for phrase lookups
   { field: 'syndicatedUrl', as: 'exists' },             // whether a field has a value
@@ -308,7 +309,9 @@ What every install that adopts the package gets the same way:
 
 - A field the mapping leaves out (`dynamic: false`) matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
 - Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`.
-- Normalized subfields (`asciifolding`, `lowercase`) are normalized at write time, and query values the same way.
+- Normalized keywords (`asciifolding`, `lowercase`, `uppercase`), whether a subfield or a field with its own normalizer, are normalized at write time, and query values the same way; a normalizer with other filters is refused.
+- A path through arrays of objects (`authors.name` over `authors: [{ name }]`) reads every object's value, as Elasticsearch flattens them, and a boolean or a flag also matches inside an array (`[true]`).
+- Numeric fields compare as numbers, counting the strings Elasticsearch coerces (`"5.0"` is 5).
 - A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match.
 - Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset; a `gt` or `lte` date that leaves out its time means its last millisecond, and adding months stops at the month's last day.
 - Dates are read with the query's `format`, else the field's mapping format, and a number is read as its text. An epoch value with a time zone other than UTC is refused, as Elasticsearch refuses it.
@@ -324,7 +327,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 
 | Where Postgres needs help | What the engine does | Effect on answers |
 |---|---|---|
-| Filters on the stored document are slow on big tables: Postgres keeps `doc` compressed out of line and has no statistics for what is inside it. | Stored columns for the busiest fields, each exactly the translator's expression, with a check against the migrations. | Same answers. A flag stored inside an array (`[true]`) matches `term: true` only through a flags column. |
+| Filters on the stored document are slow on big tables: Postgres keeps `doc` compressed out of line and has no statistics for what is inside it. | Stored columns for the busiest fields, each exactly the translator's expression, with a check against the migrations. | Same answers. |
 | A filter on `public.pages`' `meta->>'published'` is misjudged: Postgres underestimates how many pages are published. | `clay.publishedPages` walks pages by primary key and checks `published` in code. | None. |
 | Callers add fields to the hits they get after Elasticsearch answers. | Shadow mode compares a copy taken when Elasticsearch answers. | None: readers keep Elasticsearch's answer. |
 | Ties in sort order have no fixed order in Elasticsearch. | Postgres breaks ties by id; comparisons treat tied hits as a group. | The order within a tie can differ. |
