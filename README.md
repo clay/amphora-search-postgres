@@ -2,9 +2,353 @@
 
 A Postgres read model for [Clay](https://github.com/clay). It copies every write [amphora-search](https://github.com/clay/amphora-search) sends to Elasticsearch into Postgres, answers the same Elasticsearch queries from Postgres, and lets a Clay install move its reads over one index, or one component, at a time, until Elasticsearch can be turned off.
 
+A Clay install that uses amphora-search can:
+
+1. install this package;
+2. point it at its Postgres and its own index mappings;
+3. copy every Elasticsearch write;
+4. compare the two backends' answers on real traffic;
+5. move reads over one index or component at a time;
+6. turn Elasticsearch off.
+
+Nothing in the package is specific to one site: the site passes in its indices, mappings, Postgres settings, migrations, switches and logger.
+
 ## Status
 
-Pre-release. The first version is being built; nothing is published to npm yet.
+Pre-release (0.1.0). It is not published to npm yet, and the API can still change before 1.0.
+
+## Requirements
+
+- Node 26.12.1 or newer
+- Postgres 12 or newer (stored generated columns); the tests run on Postgres 18
+- amphora-search, whose `elastic` service the engine wraps
+
+## Install
+
+Until it is published, install it from GitHub:
+
+```bash
+npm install github:clay/amphora-search-postgres
+```
+
+Once it is on npm:
+
+```bash
+npm install amphora-search-postgres
+```
+
+## How it works
+
+- **Copy.** `engine.install(amphoraSearch.elastic)` wraps the four write methods every Elasticsearch writer goes through (`put`, `update`, `batch`, `del`). While the `write` switch is on, each write is copied to Postgres after Elasticsearch answers. The caller still gets Elasticsearch's result or error, and a failed copy never reaches it.
+- **Store.** Each Elasticsearch index gets one table in a `search` schema: `id`, `doc` (exactly the `_source`), `norm` (dates as epoch milliseconds and normalized keywords, computed from the mapping) and `written_at`.
+- **Translate.** Elasticsearch 6 query DSL is translated to SQL following the index's mapping. Shapes Postgres can't answer the same way are refused with a reason, never guessed at.
+- **Route.** Every query goes one of three ways, chosen per caller (the component that asked), then per index, then by default:
+  - `es`: Elasticsearch answers.
+  - `shadow`: Elasticsearch answers; for a sample, Postgres answers too, after Elasticsearch and off the request path, and the two answers are compared and logged.
+  - `pg`: Postgres answers; a refusal or an error falls back to Elasticsearch.
+- **Repair.** Backfills and hourly repairs rebuild documents from the site's own data, not from Elasticsearch, so the copy doesn't inherit Elasticsearch's gaps.
+
+Every switch is off until the site turns it on, and with every switch off the engine does nothing: no tables, no connections, no change to any query.
+
+## Quick start
+
+```js
+const path = require('path');
+const amphoraSearch = require('amphora-search');
+const searchPostgres = require('amphora-search-postgres');
+
+const mappings = searchPostgres.readMappings(path.join(__dirname, 'search', 'mappings'));
+
+const engine = searchPostgres.create({
+  pg: { connectionString: process.env.SEARCH_DATABASE_URL, readPool: 5, writePool: 3, readTimeoutMs: 1000 },
+  prefix: process.env.ELASTIC_PREFIX,
+  indices: {
+    articles: {
+      mapping: mappings.articles,
+      singleValued: ['site', 'canonicalUrl'],
+      columns: ['date', 'site', 'canonicalUrl', 'tags', { field: 'feeds', as: 'flags' }]
+    },
+    authors: { mapping: mappings.authors, columns: ['name'] }
+  },
+  migrations: path.join(__dirname, 'search', 'postgres-migrations'), // the site's own, after the package's
+  settings: () => readSwitches(),                                     // an env var, a feature flag, Redis: the site decides
+  log: (level, message, data) => logger[level](message, data)
+});
+
+// Copy every Elasticsearch write.
+engine.install(amphoraSearch.elastic);
+engine.settings.refresh();
+engine.startRepairs();
+
+// Admin routes, for the people testing the move.
+app.use(engine.adminRouter({ allow: req => isAdmin(req) }));
+```
+
+The site's query helper hands each query to the engine. It calls `route` before its first `await`, so the stack still shows which component asked:
+
+```js
+async function search(query, { total = true } = {}) {
+  const route = engine.route('search', query, { total });
+  const es = () => client.search(query);
+
+  return route ? engine.search(route, query, es) : es();
+}
+
+function count(query) {
+  const route = engine.route('count', query);
+  const es = () => client.count(query);
+
+  return route ? engine.count(route, query, es) : es();
+}
+
+function getDocuments(index, ids, fields) {
+  const request = { index, ids, fields };
+  const route = engine.route('mget', request);
+  const es = () => client.mget({ index, body: { ids } });
+
+  return route ? engine.mget(route, request, es) : es();
+}
+```
+
+## API
+
+### `create(options)`
+
+Builds one engine. Nothing is shared between two engines in one process.
+
+| Option | What it is |
+|---|---|
+| `indices` | Index name (without prefix) → index options, below. Only these indices are copied. |
+| `prefix` | The prefix amphora-search puts before index names (its `ELASTIC_PREFIX`). |
+| `pg` | Postgres: `connectionString` or `host`, `port`, `user`, `password`, `database`, `ssl`; `readPool` (5) and `writePool` (3) connections; `readTimeoutMs` (1000, the default when the switch names none) and `writeTimeoutMs` (5000); `applicationName`; `driver`, a module shaped like `pg`. |
+| `migrations` | A folder, or a list of folders, of the site's own migrations. |
+| `settings` | The switches: a function returning the value (or a Promise of it), or a fixed value. Read again every 30 seconds. |
+| `caller` | How to name callers: `{ components, skip, frames }` (see [Callers](#callers)). |
+| `timeSlack` | Time field → milliseconds two copies may differ by and still count as equal. Default `{ publishTime: 600000 }`. |
+| `elasticsearch` | `() => client`, the Elasticsearch client for parity reports and comparisons. Default: the client of the service passed to `install`. |
+| `log` | `(level, message, data)`. Nothing is logged without one. |
+
+### Index options
+
+| Option | What it is |
+|---|---|
+| `mapping` | The index's Elasticsearch mapping, as amphora-search reads it (`{ settings, _doc: { dynamic, properties } }`). `readMappings(dir)` reads a folder of them. |
+| `singleValued` | Keyword fields that never hold an array. They are compared as plain text, so an index on `doc->>'field'` (or a stored column) serves them. |
+| `columns` | Stored columns (see [Stored columns](#stored-columns)). |
+| `arrayPrefix` | `false` refuses `prefix` queries on multi-valued keyword fields, which no index serves on a big table, so Elasticsearch keeps answering them. |
+| `dateField` | The date field that orders documents newest first, for parity reports. Default `date` when the mapping has one. |
+| `source` | The site's document builder, for backfills and repairs (see [Sources](#sources)). |
+
+### The engine
+
+| Method | What it does |
+|---|---|
+| `install(elastic)` | Wraps amphora-search's `elastic` service so its writes are copied while the `write` switch is on. |
+| `route(op, query, { caller, total })` | How one query runs: `null` to call Elasticsearch directly, or a route for `search`, `count` or `mget`. `total: false` tells Postgres the caller never reads `hits.total`, so it can skip counting. |
+| `search(route, query, es)`, `count(route, query, es)`, `mget(route, request, es)` | Run a routed query; `es` is `() => Promise` of Elasticsearch's answer. |
+| `translate(query)`, `translateCount(query)`, `check(query, op)` | The SQL for a request, or whether it would be refused and why. |
+| `reader.search(query, { total })`, `reader.count(query)`, `reader.mget(index, ids, fields)` | Answer from Postgres directly, in Elasticsearch 6's shapes. |
+| `compare({ op, query, total })` | Runs one request on both backends and compares the answers. |
+| `parity(index, { sample })` | Counts both sides and compares the newest documents of each. |
+| `backfill(index, { since, until, limit })` | Fills an index's table from its source. |
+| `startRepairs()` | Starts the hourly repair timer; each tick does nothing unless the `reconcile` switch is on. |
+| `repair.runOnce({ lookbackHours })` | One repair run now. |
+| `migrate()` | Applies pending migrations and makes every index's table. |
+| `columnsMigration(index)` | The migration that adds an index's declared columns. |
+| `checkColumns()` | Each declared column checked against the site's migrations: a list of problems, empty when they match. |
+| `adminRouter({ allow, override, basePath })` | Admin routes as one middleware (see [Admin routes](#admin-routes)). |
+| `status()` | Switches, counters, migrations and table sizes. |
+| `end()` | Stops the repair timer and closes the pools. |
+
+The package also exports `readMappings(dir)`, `normalizeSettings(value)`, `Refusal` (the error a refused query throws, with a stable `reason`) and `clay`, helpers for building sources from Clay's own tables.
+
+### Switches
+
+The site's `settings` function returns this shape; every key is optional and anything missing or malformed is off.
+
+```json
+{
+  "census": 0.01,
+  "write": true,
+  "reconcile": true,
+  "read": { "default": "es", "indices": { "authors": "shadow" }, "callers": { "article-list": "pg" } },
+  "shadowSample": 0.05,
+  "readTimeoutMs": 1000,
+  "compareIgnoreFields": []
+}
+```
+
+| Key | What it does |
+|---|---|
+| `census` | Share of queries whose shape is logged, with whether Postgres could answer it. |
+| `write` | Copy every Elasticsearch write (this creates the tables). |
+| `reconcile` | Hourly repairs, and the admin backfill. |
+| `read` | `es`, `shadow` or `pg`: per caller, then per index, then the default. |
+| `shadowSample` | Share of shadow-routed queries that Postgres answers too. Default 0.05. |
+| `readTimeoutMs` | Statement timeout for reads, at most 10 seconds. |
+| `compareIgnoreFields` | Top-level `_source` fields comparisons set aside, for test environments whose Elasticsearch documents were rewritten when they were copied. Leave it empty in production. |
+
+Keys the engine doesn't know are left for the site.
+
+### Stored columns
+
+Filtering on a field inside `doc` makes Postgres unpack every row it checks, and it can only guess how many rows match. A stored column is read in place and has real statistics. Each index declares its busiest fields, and the package works out each column's SQL: exactly the expression the translator would otherwise compute, so answers can't change.
+
+```js
+columns: [
+  'date',                                               // a date: epoch milliseconds, newest first
+  'site',                                               // a single-valued keyword: text
+  'tags',                                               // a keyword or a number: text[]
+  { field: 'authors.normalized', column: 'f_authors' }, // a normalized subfield, with a chosen column name
+  'headline',                                           // a text field: its full-text form, for phrase lookups
+  { field: 'syndicatedUrl', as: 'exists' },             // whether a field has a value
+  { field: 'feeds', as: 'flags' }                       // the keys of a flag object that are true
+]
+```
+
+To add them, save the generated migration among the site's migrations (adding a stored column rewrites the table once, under a lock that blocks writes until it is done). With the engine exported from `search/engine.js`:
+
+```bash
+node -e "process.stdout.write(require('./search/engine').columnsMigration('articles'))" > search/postgres-migrations/003_article_columns.sql
+```
+
+The generated migration also adds one index per column; indexes don't change answers, so the site can tune them. Then keep a test like this, which fails when a declaration and its migration drift apart:
+
+```js
+it('stores exactly what the translator would compute', () => {
+  expect(engine.checkColumns()).to.eql([]);
+});
+```
+
+### Migrations
+
+Migrations run in the app, behind a Postgres advisory lock, once something needs the tables. There are two namespaces, recorded apart, so a package upgrade never collides with a site's own migrations:
+
+- the package's (`search.package_migrations`): the SQL helpers and the table every index gets;
+- the site's (`search.schema_migrations`): stored columns, indexes, anything else.
+
+Every index in `indices` gets its table between the two. Files are named `NNN_name.sql` and run in order, each once, with a checksum: never edit an applied file, add a new one. A file whose first line is `-- no-transaction` runs statement by statement outside a transaction, for `CREATE INDEX CONCURRENTLY` on filled tables.
+
+### Sources
+
+Backfills and repairs build documents from the site's own data with the same steps its indexing handlers run. Each index can pass a `source`:
+
+```js
+source: {
+  // One page of documents after a cursor. `next` is null after the last page.
+  async documents({ client, after, since, until }) {
+    return {
+      items: [{ id, doc }, { id, error: 'no url' }, { id, skipped: true }],
+      next: 'cursor for the next page',
+      read: 200 // how many source records this page covered, for `limit`
+    };
+  },
+  // For repairs: the ids among these stored rows whose source is gone.
+  async gone({ client, rows }) {
+    return ids;
+  },
+  sweepFields: ['pageUri'] // the fields `gone` reads from each stored row; default the whole document
+}
+```
+
+`client` is a dedicated connection to the engine's database. `searchPostgres.clay` has helpers for Clay's tables as amphora-storage-postgres keeps them:
+
+- `clay.publishedPages(client, { after, since, until, limit })`: published pages in id order, each with its `@published` data;
+- `clay.pageRefs(data)`: the component refs in a page's data;
+- `clay.componentRows(client, name, ids)`: rows of one component's table;
+- `clay.unpublishedSweep(field)`: a `gone` (and `sweepFields`) for documents whose `field` names a page that is no longer published.
+
+### Callers
+
+Each query is labelled with the code that made it, so switches and counters can be per component. The first `components/<name>/` frame on the stack wins. Other callers are named by the site's own patterns, and frames the site skips (its query helper) are never the caller:
+
+```js
+caller: {
+  skip: [/[\\/]services[\\/]server[\\/]query(\.js)?:/],
+  frames: [{ pattern: /[\\/]services[\\/][a-z-]+[\\/]([\w.-]+?)(?:\.js)?:\d+:\d+/, label: 'service' }]
+}
+```
+
+A caller can also be passed in: `engine.route('search', query, { caller: 'homepage' })`.
+
+### Admin routes
+
+`engine.adminRouter({ allow, override, basePath })` returns one middleware with these routes, all POST so a site's auth that guards writes guards them too:
+
+| Route | What it does |
+|---|---|
+| `status` | Switches, migrations, table sizes, copy and shadow counters. |
+| `census` | Query shapes this process has logged, busiest first. |
+| `migrate` | Applies pending migrations. |
+| `backfill?index=&since=&until=&limit=` | Starts a backfill job from the index's source. |
+| `parity?index=&sample=` | Starts a parity report job. |
+| `reconcile?lookbackHours=` | Starts one repair run. |
+| `job` | The current or last job. |
+| `compare` | `{ op, query, total }` on both backends, with the SQL. |
+| `compare-batch` | `{ requests: [...] }`, up to 200. |
+| `override` | Only when the site passes `override(value, ttlMs)`: switches every process reads for a while, `{ settings, hours }`; `{}` clears them. |
+
+`allow(req, action)` decides who may call each route: `true` to serve it, a status code to answer with (404 hides the routes), anything else 403. Table work is refused while no switch needs the tables. `basePath` defaults to `/_search-read`.
+
+## Standard pieces
+
+What every install that adopts the package gets the same way:
+
+- **One table per index** in a `search` schema: `id`, `doc` (the exact `_source`), `norm` and `written_at`. Parity with Elasticsearch is exact, and no field list has to be kept in step.
+- **Stored columns declared, not hand-written,** each defined as the expression the translator would compute, with a check that every declaration matches its migration.
+- **Two migration namespaces,** the package's and the site's, recorded separately.
+- **The same switch shape everywhere** (`write`, `reconcile`, `read` by index and by caller, `shadowSample`, `readTimeoutMs`), with where the value comes from left to each site.
+- **Refusals with reasons** for what Postgres doesn't do the same way, so those calls stay on Elasticsearch until a site decides what serves them.
+- **Shadow comparisons, a census, parity reports, repairs and backfills**, with the site supplying how documents are built.
+- **The known differences below**, so a team knows what to expect before it moves.
+
+## What the translator answers
+
+`bool` (`must`, `filter`, `should`, `must_not`, `minimum_should_match`), `term`, `terms`, `match` and `match_phrase` (exact on keywords, full text on text fields), `prefix`, `exists`, `wildcard: "*"`, `range` with date math, `ids`, `match_all`, `constant_score` and filter-weight `function_score`; sorts, `from`/`size`, `search_after` and `_source` filtering. It follows Elasticsearch 6 where Postgres would otherwise differ:
+
+- A field the mapping leaves out (`dynamic: false`) matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
+- Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`.
+- Normalized subfields (`asciifolding`, `lowercase`) are normalized at write time, and query values the same way.
+- A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match.
+- Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset.
+- Missing values sort last in both directions, with Elasticsearch's stand-in sort values; keywords sort byte by byte.
+- `search_after` is strictly after the cursor, so ties at the cursor are skipped.
+- `hits.total` is exact, `_score` and `max_score` are null under a field sort, and each hit carries `sort` when the request sorted.
+
+## Known differences from Elasticsearch
+
+Every place where Postgres needs help to behave like Elasticsearch, what the engine does, and whether readers could see a difference. A workaround may change how an answer is found, never the answer; anything readers could notice is listed as a difference.
+
+| Where Postgres needs help | What the engine does | Effect on answers |
+|---|---|---|
+| Filters on the stored document are slow on big tables: Postgres keeps `doc` compressed out of line and has no statistics for what is inside it. | Stored columns for the busiest fields, each exactly the translator's expression, with a check against the migrations. | Same answers. A flag stored inside an array (`[true]`) matches `term: true` only through a flags column. |
+| A filter on `public.pages`' `meta->>'published'` is misjudged: Postgres underestimates how many pages are published. | `clay.publishedPages` walks pages by primary key and checks `published` in code. | None. |
+| Callers add fields to the hits they get after Elasticsearch answers. | Shadow mode compares a copy taken when Elasticsearch answers. | None: readers keep Elasticsearch's answer. |
+| Ties in sort order have no fixed order in Elasticsearch. | Postgres breaks ties by id; comparisons treat tied hits as a group. | The order within a tie can differ. |
+| A handler stamps `publishTime` with its own clock; a backfill uses the page's. | Comparisons count time fields within their slack as equal (`timeSlack`, ten minutes for `publishTime`). | None for readers. |
+| Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
+| Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
+| Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
+| `more_like_this`, `multi_match` (with or without fuzziness), `nested`, `geo_*`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
+| Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
+| An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |
+| A phrase match on a full-text field builds the text-search form of every row it checks. | A text field declared as a column stores its text-search form, with a GIN index. | Same answers. |
+| `prefix` on a multi-valued field has no index to serve it on a big table. | `arrayPrefix: false` refuses those queries, so Elasticsearch answers them. | None while Elasticsearch runs; such queries need an index before it goes. |
+| A list that needs every one of its tags (`minimum_should_match` equal to the number of clauses) can't use an index when written as a count. | When every `should` clause is required, the translator joins them with AND. | Same answers. |
+| Postgres indexes a hyphenated word whole (`lima-torres`) as well as in parts, which shifts phrase positions. | A phrase with punctuation also tries Postgres's own phrase parser on the same column. | Names looked up as stored find themselves; a query that hyphenates differently from the document can still differ. |
+| `must_not` written as `NOT COALESCE(clause, false)` is guessed at 50% per clause, so many excluded tags led to full scans. | `must_not` is written `(clause) IS NOT TRUE`: the same truth table, estimated from the clause's own statistics. | Same answers. |
+| A query with no sort ranks text matches by relevance, and Elasticsearch puts shorter fields first. | In query context a text match ranks by Postgres's `ts_rank` normalized by length (shorter first), flagged `approximate`; filter context keeps equal scores. | The same first record in the cases checked; ties between identical names remain. |
+| A report sorting by the date expression can't use a stored date column's index. | Parity reports sort by the stored date column where one is declared. | None. |
+
+## Development
+
+```bash
+npm install
+npm test
+```
+
+`npm test` runs the linter and every test, including an integration test against a real Postgres in-process ([PGlite](https://github.com/electric-sql/pglite)): migrations, the copy, the query cases with and without stored columns, query plans on a filled table, and a backfill and repair from Clay-shaped tables.
 
 ## License
 
