@@ -251,7 +251,7 @@ source: {
 }
 ```
 
-`client` is a dedicated connection to the engine's database. `searchPostgres.clay` has helpers for Clay's tables as amphora-storage-postgres keeps them:
+`client` is a dedicated connection to the engine's database, and `after` is null for the first page. `searchPostgres.clay` has helpers for Clay's tables as amphora-storage-postgres keeps them:
 
 - `clay.publishedPages(client, { after, since, until, limit })`: published pages in id order, each with its `@published` data;
 - `clay.pageRefs(data)`: the component refs in a page's data;

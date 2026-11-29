@@ -129,6 +129,10 @@ const CASES = [
   ['secondary attribution, normalized', articleBool({ filter: { match_phrase: { 'secondaryAttribution.normalized': 'Pat Lee' } } }), ['a9']],
   ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
     ['a9', 'a1']],
+  ['sort by the smallest of several tags', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } }, { sort: [{ tags: 'asc' }] }),
+    ['a1', 'a4', 'a7']],
+  ['sort by the largest of several tags, as the mode asks', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } },
+    { sort: [{ tags: { order: 'asc', mode: 'max' } }] }), ['a4', 'a7', 'a1']],
   ['site or crosspost, newsfeed, no subsite', articleBool({ must_not: [NO_SUBSITE],
     filter: [siteOrCrosspost('shopping'), { term: { 'feeds.newsfeed': true } }] }, NEWEST), ['a9']]
 ];
@@ -395,7 +399,7 @@ describe('postgres', function () {
      * @returns {Promise<Object>} `{ items, next, read }`
      */
     async function documents({ client, after, since, until }) {
-      const pages = await searchPostgres.clay.publishedPages(client, { after: after || '', since, until, limit: 2 });
+      const pages = await searchPostgres.clay.publishedPages(client, { after, since, until, limit: 2 });
       const refs = pages.flatMap(published => searchPostgres.clay.pageRefs(published.data).map(ref => ({ ref, pageUri: published.id })));
       const rows = refs.length ? await searchPostgres.clay.componentRows(client, 'product', refs.map(item => item.ref)) : [];
       const data = new Map(rows.map(row => [row.id, row.data]));
