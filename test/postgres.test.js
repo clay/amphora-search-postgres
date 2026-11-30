@@ -570,6 +570,22 @@ describe('postgres', function () {
       }
     });
 
+    it('read a decimal or scientific epoch date as Elasticsearch does, truncated to the millisecond', async () => {
+      await engine.writer.put('products', 'decimal-epoch', { title: 'Decimal epoch', date: '1700000000000.5' });
+      await engine.writer.put('products', 'scientific-epoch', { title: 'Scientific epoch', date: '1.7000000000019e12' });
+
+      try {
+        const query = { index: 'products', body: { query: { bool: { filter: [{ exists: { field: 'date' } },
+          { range: { date: { gte: 1700000000000, lte: 1700000000001 } } }] } }, sort: [{ _id: 'asc' }] } };
+
+        expect(await ids(engine, query)).to.eql(['decimal-epoch', 'scientific-epoch']);
+        expect((await db.query('SELECT norm->\'date\' AS date FROM search.products WHERE id = $1', ['scientific-epoch'])).rows[0].date)
+          .to.equal(1700000000001);
+      } finally {
+        await db.query('DELETE FROM search.products WHERE id IN (\'decimal-epoch\', \'scientific-epoch\')');
+      }
+    });
+
     it('filter _source and answer counts and mget', async () => {
       const sourced = await engine.reader.search(articleBool({ filter: { ids: { values: ['a1'] } } },
         { _source: { include: ['canonicalUrl', 'feeds.rss'] } }), { now: NOW });
