@@ -324,7 +324,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -339,6 +339,17 @@ describe('postgres', function () {
 
       expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [],
         flags: ['a', 'b'], keys: ['x', 'z'] });
+    });
+
+    it('read a double field\'s numbers as the doubles Elasticsearch keeps, leaving out what Java reads as infinite', async () => {
+      const { rows } = await db.query(`SELECT search.es_doubles('["9007199254740993", 9007199254740993, 0.1, " 1e3 ", [-2.5]]'::jsonb) AS doubles,
+        search.es_doubles(to_jsonb(2::numeric ^ 1024 - 2::numeric ^ 970 - 1)) AS largest,
+        search.es_doubles(jsonb_build_array(2::numeric ^ 1024 - 2::numeric ^ 970, '1e400'::jsonb, '"1e9999"'::jsonb)) AS infinite,
+        search.es_doubles(jsonb_build_array(5::numeric ^ 1075 * 1e-1075, 1e-400, 5::numeric ^ 1075 * 1e-1075 + 1e-1100)) AS tiny,
+        search.es_doubles('"9007199254740993"'::jsonb) && ARRAY[9007199254740992]::float8[] AS matched`);
+
+      expect(rows[0]).to.eql({ doubles: [9007199254740992, 9007199254740992, 0.1, 1000, -2.5], largest: [Number.MAX_VALUE], infinite: [],
+        tiny: [0, 0, Number.MIN_VALUE], matched: true });
     });
 
     it('keep every GIN index\'s pending list at 64 kB', async () => {
@@ -471,6 +482,31 @@ describe('postgres', function () {
 
       expect(rows.map(row => [row.term, row.documents])).to.eql([['comedy', 1], ['drama', 1], ['edge', 1], ['fashion', 1], ['movies', 1],
         ['politics', 1], ['tv', 4]]);
+    });
+
+    it('match a double field\'s value as the double Elasticsearch keeps, in the document as in the query', async () => {
+      /**
+       * A products search sorted by price.
+       *
+       * @param {Object} clause - the query
+       * @returns {Object} the request
+       */
+      function products(clause) {
+        return { index: 'products', body: { query: clause, sort: [{ price: 'asc' }, { _id: 'asc' }] } };
+      }
+
+      await engine.writer.put('products', 'exact', { title: 'Exact', price: '9007199254740993' });
+      await engine.writer.put('products', 'next', { title: 'Next', price: [9007199254740994, 1] });
+
+      try {
+        expect(await ids(engine, products({ term: { price: '9007199254740993' } }))).to.eql(['exact']);
+        expect(await ids(engine, products({ term: { price: 9007199254740992 } }))).to.eql(['exact']);
+        expect(await ids(engine, products({ range: { price: { gt: '9007199254740993' } } }))).to.eql(['next']);
+        expect((await engine.reader.search(products({ match_all: {} }), { now: NOW })).hits.hits.map(hit => hit.sort))
+          .to.eql([[1, 'next'], [9007199254740992, 'exact']]);
+      } finally {
+        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\')');
+      }
     });
 
     it('filter _source and answer counts and mget', async () => {

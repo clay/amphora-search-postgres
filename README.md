@@ -204,7 +204,7 @@ columns: [
   'date',                                               // a date: epoch milliseconds, newest first
   'site',                                               // a single-valued keyword: text
   'tags',                                               // a keyword: text[]
-  'wordCount',                                          // a number: numeric[], coerced strings included, an integer type truncated
+  'wordCount',                                          // a number: numeric[] for an integer type, truncated; float8[] for a double
   { field: 'authors.normalized', column: 'f_authors' }, // a normalized subfield, with a chosen column name
   'headline',                                           // a text field: its full-text form, for phrase lookups
   { field: 'syndicatedUrl', as: 'exists' },             // whether a field has a value
@@ -317,7 +317,7 @@ What every install that adopts the package gets the same way:
 - Normalized keywords (`asciifolding`, `lowercase`, `uppercase`, and the built-in `lowercase` normalizer), whether a subfield or a field with its own normalizer, are normalized at write time, and query values the same way; a normalizer with other filters, or one the settings don't define, is refused.
 - A keyword longer than its field's `ignore_above` (counted in UTF-16 units, as Java counts) stays unindexed, as Elasticsearch leaves it: no query matches it, `exists` doesn't count it, and it sorts as missing.
 - A path through arrays of objects (`authors.name` over `authors: [{ name }]`) reads every object's value, as Elasticsearch flattens them, and a boolean or a flag also matches inside an array (`[true]`).
-- Numeric fields compare as numbers, counting the strings Elasticsearch coerces (`"5.0"` is 5). An integer type (`long`, `integer`, `short`, `byte`) truncates fractions as Elasticsearch indexes them (`5.7` is 5, `-5.7` is -5), and an `avg` sort rounds to a whole number as Elasticsearch does. `float`, `half_float` and `scaled_float` fields, whose values Elasticsearch rounds, are refused.
+- Numeric fields compare as numbers, counting the strings Elasticsearch coerces (`"5.0"` is 5). An integer type (`long`, `integer`, `short`, `byte`) truncates fractions as Elasticsearch indexes them (`5.7` is 5, `-5.7` is -5), and an `avg` sort rounds to a whole number as Elasticsearch does. A `double` compares as the doubles Elasticsearch keeps, in the document as in the query: a value with more digits than a double holds is the nearest double (`"9007199254740993"` is 9007199254740992). `float`, `half_float` and `scaled_float` fields, whose values Elasticsearch rounds further, are refused.
 - A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match; a `bool` with no `must` or `filter` needs one even when `minimum_should_match` works out to 0.
 - A `bool` with only `must_not` clauses matches every other document, or none with `adjust_pure_negative: false`.
 - A date `term` covers the precision its value gives, as Elasticsearch runs it as a range: `2026-11-25` matches that whole day, `now/d` today.
@@ -358,6 +358,8 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | A phrase match on a full-text field builds the text-search form of every row it checks. | A text field declared as a column stores its text-search form, with a GIN index. | Same answers. |
 | `prefix` on a multi-valued field has no index to serve it on a big table. | `arrayPrefix: false` refuses those queries, so Elasticsearch answers them. | None while Elasticsearch runs; such queries need an index before it goes. |
 | Boolean terms, and flag terms without a flags column, compare by containment on `doc`, which a GIN index on `doc` serves. | They match a value, or one inside an array, at each level of the path. | A boolean inside an array inside an array (`[[true]]`), which Elasticsearch flattens, isn't matched (and `must_not` keeps it); `exists` and flags columns still count it. |
+| Adding doubles, Postgres raises where the sum overflows; Elasticsearch doesn't. | A `sum` or `avg` sort on a `double` field adds its values exactly, as numeric. | Two sums a rounding apart can order differently. |
+| Two write transactions that add the same new listed terms or words in different orders wait on each other, and Postgres aborts one. | The writer runs an aborted transaction again, up to twice. | None. |
 | A list that needs every one of its tags (`minimum_should_match` equal to the number of clauses) can't use an index when written as a count. | When every `should` clause is required, the translator joins them with AND. | Same answers. |
 | Postgres indexes a hyphenated word whole (`lima-torres`) as well as in parts, which shifts phrase positions. | A phrase with punctuation also tries Postgres's own phrase parser on the same column. | Names looked up as stored find themselves; a query that hyphenates differently from the document can still differ. |
 | `must_not` written as `NOT COALESCE(clause, false)` is guessed at 50% per clause, so many excluded tags led to full scans. | `must_not` is written `(clause) IS NOT TRUE`: the same truth table, estimated from the clause's own statistics. | Same answers. |
