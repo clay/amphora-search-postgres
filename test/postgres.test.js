@@ -18,7 +18,7 @@ const NOW = Date.parse('2026-11-25T12:00:00Z');
 const ARTICLES = [
   { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
     feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7,
-    section: 'NEWS', codes: ['ab', 'lengthy'], code: 'long-one', label: 'LONGER', hasAudio: true },
+    section: 'NEWS', codes: ['ab', 'lengthy'], code: 'long-one', label: 'LONGER', hasAudio: true, edition: 'NEWS' },
   { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
     feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000, section: 'Néws',
     eventDates: ['2020-01-01', '2026-01-01'], wordCount: 5.7, codes: ['xyz', '😀😀😀'], code: 'abc', label: 'ÁBC', hasAudio: false },
@@ -248,6 +248,7 @@ const CASES = [
   ['a search box needing every word finds them in one field', searchBox('press release', { minimum_should_match: '100%' }), ['a2']],
   ['a search box needing every word in one field finds none split across fields', searchBox('press comedy', { minimum_should_match: '100%' }),
     []],
+  ['a keyword with the built-in lowercase normalizer matches any case', articleBool({ filter: { term: { edition: 'News' } } }), ['a1']],
   ['a disabled object keeps its contents unindexed', articleBool({ filter: { term: { 'extra.note': 'secret' } } }), []],
   ['exists on a disabled object matches nothing', articleBool({ filter: { exists: { field: 'extra' } } }), []],
   ['must_not clauses alone match the rest', articleBool({ must_not: [{ term: { tags: 'tv' } }] }), ['a4', 'a5', 'a7', 'a9']],

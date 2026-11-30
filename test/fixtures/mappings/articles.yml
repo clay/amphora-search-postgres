@@ -74,6 +74,9 @@ _doc:
       type: keyword
       normalizer: folded
       ignore_above: 4
+    edition:
+      type: keyword
+      normalizer: lowercase
     extra:
       type: object
       enabled: false
