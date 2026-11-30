@@ -31,9 +31,10 @@ const ARTICLES = [
     contributors: { name: 'Cy', role: 'photo', share: 100 }, eventDates: '2024-06-01', extra: { note: 'secret', at: '2026-01-01' },
     code: '2026-01-01' },
   { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—',
-    authors: ['Mary Jane', 'Smith Jones'], hasAudio: [true, false] },
+    authors: ['Mary Jane', 'Smith Jones'], hasAudio: [true, false], feeds: { other: null } },
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
-    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0' },
+    syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0',
+    contributors: { unknown: 'x' } },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
     authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }], hasAudio: '' },
   { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
@@ -214,6 +215,11 @@ const CASES = [
   ['exists counts text with no words', articleBool({ filter: { exists: { field: 'teaser' } } }), ['a5', 'a7']],
   ['a date multi-field reads its parent\'s value, kept under its own name', articleBool({ filter: { exists: { field: 'code.day' } } }),
     ['a4']],
+  ['exists on an object needs a value in a field mapped beneath it', articleBool({ filter: { exists: { field: 'contributors' } } }),
+    ['a3', 'a4']],
+  ['exists on a dynamic object counts any child holding a value', articleBool({ filter: { exists: { field: 'feeds' } } }),
+    ['a1', 'a2', 'a9']],
+  ['exists on a field under a dynamic object', articleBool({ filter: { exists: { field: 'crosspost.news' } } }), ['a4']],
   ['wildcard * needs a word in a text field', articleBool({ filter: { wildcard: { teaser: '*' } } }), []],
   ['wildcard * finds the text fields holding words', articleBool({ filter: { wildcard: { headline: '*' } } }, { sort: [{ _id: 'asc' }] }),
     ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a9']],
@@ -315,7 +321,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -363,8 +369,10 @@ describe('postgres', function () {
       for (const [name, query] of CASES) {
         // The SQL the reader ran, with what it looked up first.
         const sql = (await engine.reader.search(query, { now: NOW }))._readModel.sql;
+        // exists on a flag object reads its values, which its flags column (true keys only) doesn't hold.
+        const body = JSON.stringify(query.body).replace(/"exists":\{"field":"(crosspost|feeds)[^"]*"\}/g, '');
         const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors\.normalized|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
-          .test(JSON.stringify(query.body));
+          .test(body);
 
         // A query that can match nothing reads no field at all.
         expect(sql.includes('d.f_') || !touched || / WHERE (FALSE|\(FALSE( OR FALSE)*\)) /.test(sql), name).to.equal(true);
