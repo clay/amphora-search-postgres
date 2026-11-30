@@ -339,6 +339,22 @@ describe('postgres', function () {
       expect(await ids(engine, summed(3.5))).to.eql([]);
     });
 
+    it('apply a function_score\'s own boost to its query\'s score, never its functions\'', async () => {
+      /**
+       * A function_score weighting every document 2, with a boost of 2 and a minimum score of 3.
+       *
+       * @param {string} boostMode - how the functions combine with the query's score
+       * @returns {Object} the request
+       */
+      function boosted(boostMode) {
+        return { index: 'articles', body: { query: { function_score: { functions: [{ weight: 2 }], score_mode: 'max', boost: 2,
+          boost_mode: boostMode, min_score: 3 } } } };
+      }
+
+      expect(await ids(engine, boosted('multiply'))).to.have.length(8);
+      expect(await ids(engine, boosted('replace'))).to.eql([]);
+    });
+
     it('page with search_after strictly after the cursor, skipping ties as Elasticsearch does', async () => {
       const page = articleBool({ filter: { term: { site: 'news' } } }, { sort: [{ date: 'desc' }], size: 1 });
       const result = await engine.reader.search(page, { now: NOW });

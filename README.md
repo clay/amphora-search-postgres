@@ -323,6 +323,7 @@ What every install that adopts the package gets the same way:
 - A phrase matches within one value of an array, never across two, as Elasticsearch's position gap between values keeps them apart.
 - Missing values sort last in both directions, with Elasticsearch's stand-in sort values; keywords sort byte by byte.
 - `search_after` is strictly after the cursor, so ties at the cursor are skipped.
+- A `function_score`'s own `boost` multiplies its query's score, never its functions' (so `boost_mode: replace` ignores it), before `min_score` is tested.
 - `hits.total` is exact, `_score` and `max_score` are null under a field sort, and each hit carries `sort` when the request sorted.
 
 ## Known differences from Elasticsearch
@@ -339,7 +340,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
 | Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
 | Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
-| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, fields with a `null_value`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, fields with a `null_value` or `index: false`, sorts on fields with `doc_values: false`, dates in a format other than `strict_date_optional_time`, `epoch_millis`, `epoch_second`, `yyyy` or `yyyy-MM-dd`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
 | Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
 | Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
 | An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |
