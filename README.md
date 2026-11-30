@@ -118,7 +118,7 @@ Builds one engine. Nothing is shared between two engines in one process.
 
 | Option | What it is |
 |---|---|
-| `indices` | Index name (without prefix) → index options, below. Only these indices are copied. |
+| `indices` | Index name (without prefix) → index options, below. Only these indices are copied, each into `search.<name>` with `-` as `_`; two names that would share a table are refused. |
 | `prefix` | The prefix amphora-search puts before index names (its `ELASTIC_PREFIX`). |
 | `pg` | Postgres: `connectionString` or `host`, `port`, `user`, `password`, `database`, `ssl`; `readPool` (5) and `writePool` (3) connections; `readTimeoutMs` (1000, the default when the switch names none) and `writeTimeoutMs` (5000); `applicationName`; `driver`, a module shaped like `pg`. |
 | `migrations` | A folder, or a list of folders, of the site's own migrations. |
@@ -309,7 +309,7 @@ What every install that adopts the package gets the same way:
 `bool` (`must`, `filter`, `should`, `must_not`, `minimum_should_match`), `term`, `terms`, `match` and `match_phrase` (exact on keywords, full text on text fields), `prefix`, `exists`, `wildcard: "*"`, `range` with date math, `ids`, `match_all`, `constant_score` and filter-weight `function_score`; sorts, `from`/`size`, `search_after` and `_source` filtering. It follows Elasticsearch 6 where Postgres would otherwise differ:
 
 - A field the mapping leaves out (`dynamic: false`), or one inside a disabled object (`enabled: false`), matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
-- Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`, and sort as Elasticsearch's 1 and 0, in `hit.sort` and `search_after` too.
+- Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"` (and `false` also matches `""`, which Elasticsearch reads as false), and sort as Elasticsearch's 1 and 0, in `hit.sort` and `search_after` too.
 - Normalized keywords (`asciifolding`, `lowercase`, `uppercase`), whether a subfield or a field with its own normalizer, are normalized at write time, and query values the same way; a normalizer with other filters is refused.
 - A keyword longer than its field's `ignore_above` (counted in UTF-16 units, as Java counts) stays unindexed, as Elasticsearch leaves it: no query matches it, `exists` doesn't count it, and it sorts as missing.
 - A path through arrays of objects (`authors.name` over `authors: [{ name }]`) reads every object's value, as Elasticsearch flattens them, and a boolean or a flag also matches inside an array (`[true]`).
@@ -339,7 +339,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
 | Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
 | Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
-| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, fields with a `null_value`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
 | Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
 | Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
 | An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |

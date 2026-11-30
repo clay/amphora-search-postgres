@@ -31,7 +31,7 @@ const ARTICLES = [
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
     syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0' },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
-    authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }] },
+    authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }], hasAudio: '' },
   { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
     canonicalUrl: 'http://www.example.net/a9.html', crosspost: { shopping: 'true' }, feeds: { newsfeed: [true], rss: 'false' },
     normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases', wordCount: [2, 10] }
@@ -189,6 +189,9 @@ const CASES = [
     ['a1', 'a4', 'a7']],
   ['sort by the largest of several tags, as the mode asks', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } },
     { sort: [{ tags: { order: 'asc', mode: 'max' } }] }), ['a4', 'a7', 'a1']],
+  ['a boolean false matches an empty string, which Elasticsearch reads as false', articleBool({ filter: { term: { hasAudio: false } } }),
+    ['a2', 'a5', 'a7']],
+  ['a boolean true matches true and "true"', articleBool({ filter: { terms: { hasAudio: [true] } } }), ['a1', 'a3', 'a5']],
   ['a disabled object keeps its contents unindexed', articleBool({ filter: { term: { 'extra.note': 'secret' } } }), []],
   ['exists on a disabled object matches nothing', articleBool({ filter: { exists: { field: 'extra' } } }), []],
   ['must_not clauses alone match the rest', articleBool({ must_not: [{ term: { tags: 'tv' } }] }), ['a4', 'a5', 'a7', 'a9']],
