@@ -497,15 +497,18 @@ describe('postgres', function () {
 
       await engine.writer.put('products', 'exact', { title: 'Exact', price: '9007199254740993' });
       await engine.writer.put('products', 'next', { title: 'Next', price: [9007199254740994, 1] });
+      await engine.writer.put('products', 'malformed', { title: 'Malformed', price: 'foo' });
 
       try {
         expect(await ids(engine, products({ term: { price: '9007199254740993' } }))).to.eql(['exact']);
         expect(await ids(engine, products({ term: { price: 9007199254740992 } }))).to.eql(['exact']);
         expect(await ids(engine, products({ range: { price: { gt: '9007199254740993' } } }))).to.eql(['next']);
-        expect((await engine.reader.search(products({ match_all: {} }), { now: NOW })).hits.hits.map(hit => hit.sort))
+        expect((await engine.reader.search(products({ ids: { values: ['exact', 'next'] } }), { now: NOW })).hits.hits.map(hit => hit.sort))
           .to.eql([[1, 'next'], [9007199254740992, 'exact']]);
+        // A value no number reads from, which Elasticsearch leaves out under ignore_malformed, isn't there.
+        expect(await ids(engine, products({ exists: { field: 'price' } }))).to.eql(['next', 'exact']);
       } finally {
-        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\')');
+        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\')');
       }
     });
 
