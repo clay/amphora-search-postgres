@@ -150,6 +150,10 @@ const CASES = [
   ['an integer field truncates a fraction, as Elasticsearch indexes it', articleBool({ filter: { range: { wordCount: { gt: 5 } } } }),
     ['a1', 'a9']],
   ['a fraction never equals an integer field\'s value', articleBool({ filter: { term: { wordCount: 5.7 } } }), []],
+  ['a fractional lower bound on an integer field rounds up, as Elasticsearch moves it', articleBool({ filter: { range: { wordCount: {
+    gte: 5.5 } } } }), ['a1', 'a9']],
+  ['a fractional upper bound on an integer field rounds down', articleBool({ filter: { range: { wordCount: { lte: 5.5 } } } }),
+    ['a2', 'a6', 'a9']],
   ['ignore_above leaves a long keyword unindexed', articleBool({ filter: { terms: { codes: ['lengthy', 'toolong'] } } }), []],
   ['ignore_above counts UTF-16 units, as Java does', articleBool({ filter: { term: { codes: '😀😀😀' } } }), []],
   ['ignore_above keeps the short values of an array', articleBool({ filter: { term: { codes: 'ab' } } }), ['a1']],
