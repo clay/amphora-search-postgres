@@ -278,10 +278,18 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'package_migrations', 'products',
         'schema_migrations']);
+    });
+
+    it('keep every GIN index\'s pending list at 64 kB', async () => {
+      const { rows } = await db.query(`SELECT c.relname, c.reloptions FROM pg_class AS c JOIN pg_am AS a ON a.oid = c.relam
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname = 'search' AND a.amname = 'gin'`);
+
+      expect(rows.length).to.be.above(5);
+      rows.forEach(row => expect(row.reloptions, row.relname).to.include('gin_pending_list_limit=64'));
     });
 
     it('add each declared column as a stored column', async () => {

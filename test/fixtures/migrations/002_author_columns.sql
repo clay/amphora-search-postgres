@@ -5,6 +5,6 @@
 ALTER TABLE search.authors
   ADD COLUMN IF NOT EXISTS f_name_tsv tsvector GENERATED ALWAYS AS (search.es_tsvector(doc->'name')) STORED;
 
-CREATE INDEX IF NOT EXISTS authors_f_name_tsv_idx ON search.authors USING gin (f_name_tsv);
+CREATE INDEX IF NOT EXISTS authors_f_name_tsv_idx ON search.authors USING gin (f_name_tsv) WITH (gin_pending_list_limit = 64);
 
 ANALYZE search.authors;
