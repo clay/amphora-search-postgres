@@ -22,6 +22,7 @@ function indices() {
         { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }, 'code', 'codes', { field: 'codes', as: 'exists' }
       ],
       arrayPrefix: false,
+      termLists: ['tags'],
       multiValuedDates: ['eventDates']
     },
     authors: {

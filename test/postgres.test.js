@@ -10,6 +10,7 @@ const searchPostgres = require('..');
 const translator = require('../lib/translator');
 const values = require('../lib/values');
 const writerModule = require('../lib/writer');
+const listsModule = require('../lib/lists');
 const fixtures = require('./fixtures/indices');
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
@@ -205,6 +206,12 @@ const CASES = [
   ['a boolean false matches an empty string, which Elasticsearch reads as false', articleBool({ filter: { term: { hasAudio: false } } }),
     ['a2', 'a5', 'a7']],
   ['a boolean true matches true and "true"', articleBool({ filter: { terms: { hasAudio: [true] } } }), ['a1', 'a3', 'a5']],
+  ['a prefix on a listed field expands through its listed terms', articleBool({ filter: { prefix: { tags: 'co' } } }), ['a1']],
+  ['more like this: documents sharing the like document\'s terms, the document itself left out', { index: 'articles', body: {
+    query: { more_like_this: { fields: ['tags'], like: [{ _index: 'articles', _id: 'a1' }], min_term_freq: 1, min_doc_freq: 1 } } } },
+  ['a2', 'a3', 'a6']],
+  ['more like this needs terms in enough documents', { index: 'articles', body: {
+    query: { more_like_this: { fields: ['tags'], like: [{ _id: 'a1' }], min_term_freq: 1, min_doc_freq: 5 } } } }, []],
   ['a disabled object keeps its contents unindexed', articleBool({ filter: { term: { 'extra.note': 'secret' } } }), []],
   ['exists on a disabled object matches nothing', articleBool({ filter: { exists: { field: 'extra' } } }), []],
   ['must_not clauses alone match the rest', articleBool({ must_not: [{ term: { tags: 'tv' } }] }), ['a4', 'a5', 'a7', 'a9']],
@@ -278,10 +285,10 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
-      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'package_migrations', 'products',
-        'schema_migrations']);
+      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
+        'schema_migrations', 'terms']);
     });
 
     it('keep every GIN index\'s pending list at 64 kB', async () => {
@@ -401,6 +408,16 @@ describe('postgres', function () {
 
       expect(result.hits.hits.map(hit => hit.sort)).to.eql([[1, 'a1'], [1, 'a3'], [1, 'a5'], [0, 'a2'],
         [translator.MISSING_LAST_DESC, 'a6']]);
+    });
+
+    it('list every term of a listed field, recounting how many documents hold each', async () => {
+      await listsModule.refreshCounts(db, engine.catalog);
+
+      const { rows } = await db.query('SELECT term, documents FROM search.terms WHERE index_name = $1 AND field = $2 ORDER BY term',
+        ['articles', 'tags']);
+
+      expect(rows.map(row => [row.term, row.documents])).to.eql([['comedy', 1], ['drama', 1], ['edge', 1], ['fashion', 1], ['movies', 1],
+        ['politics', 1], ['tv', 4]]);
     });
 
     it('filter _source and answer counts and mget', async () => {
