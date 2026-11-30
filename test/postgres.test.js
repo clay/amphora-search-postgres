@@ -324,9 +324,9 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
-      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
+      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'long_terms', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
     });
 
@@ -584,6 +584,30 @@ describe('postgres', function () {
       } finally {
         await db.query('DELETE FROM search.products WHERE id IN (\'decimal-epoch\', \'scientific-epoch\')');
       }
+    });
+
+    it('copy a keyword too long for a B-tree in a listed field, refusing a prefix its list may not answer', async () => {
+      const notes = searchPostgres.create({ indices: { notes: { mapping: { _doc: { properties: { tags: { type: 'keyword' } } } },
+        termLists: ['tags'], wordLists: ['tags'] } }, pg: { driver: pgliteDriver(db) }, settings: { write: true } });
+      let seed = 12345;
+      // Pseudo-random letters, which Postgres can't compress below a B-tree entry's limit of 2,704 bytes.
+      const long = Array.from({ length: 3000 }, () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+
+        return 'abcdefghijklmnopqrstuvwxyz'[Math.floor(seed / 65536) % 26];
+      }).join('');
+
+      await notes.migrate();
+      expect(await notes.writer.put('notes', 'n1', { tags: [long, 'short'] })).to.equal(true);
+
+      const listed = await db.query('SELECT term FROM search.terms WHERE index_name = $1 ORDER BY term', ['notes']);
+      const noted = await db.query('SELECT field FROM search.long_terms WHERE index_name = $1', ['notes']);
+      const refused = await notes.reader.search({ index: 'notes', body: { query: { prefix: { tags: 'ab' } } } }, { now: NOW }).catch(err => err);
+
+      expect(listed.rows.map(row => row.term)).to.eql(['short']);
+      expect(noted.rows).to.eql([{ field: 'tags' }]);
+      expect(refused).to.include({ refused: true, reason: 'prefix on a field holding a term too long to list' });
+      expect(await ids(notes, { index: 'notes', body: { query: { term: { tags: long } } } })).to.eql(['n1']);
     });
 
     it('filter _source and answer counts and mget', async () => {
