@@ -46,7 +46,7 @@ npm install amphora-search-postgres
   - `es`: Elasticsearch answers.
   - `shadow`: Elasticsearch answers; for a sample, Postgres answers too, after Elasticsearch and off the request path, and the two answers are compared and logged.
   - `pg`: Postgres answers; a refusal or an error falls back to Elasticsearch.
-- **Repair.** Backfills and hourly repairs rebuild documents from the site's own data, not from Elasticsearch, so the copy doesn't inherit Elasticsearch's gaps.
+- **Repair.** Backfills and hourly repairs rebuild documents from the site's own data, not from Elasticsearch, so the copy doesn't inherit Elasticsearch's gaps. They never replace a copy a live write stored after they read their source, nor bring back a document deleted since: deletes are remembered for a day in `search.deletions`.
 
 Every switch is off until the site turns it on, and with every switch off the engine does nothing: no tables, no connections, no change to any query.
 
@@ -226,7 +226,7 @@ it('stores exactly what the translator would compute', () => {
 
 Migrations run in the app, behind a Postgres advisory lock, once something needs the tables. There are two namespaces, recorded apart, so a package upgrade never collides with a site's own migrations:
 
-- the package's (`search.package_migrations`): the SQL helpers and the table every index gets;
+- the package's (`search.package_migrations`): the SQL helpers, the table every index gets, and `search.deletions`, which backfills and repairs check before they write;
 - the site's (`search.schema_migrations`): stored columns, indexes, anything else.
 
 Every index in `indices` gets its table between the two. Files are named `NNN_name.sql` and run in order, each once, with a checksum: never edit an applied file, add a new one. A file whose first line is `-- no-transaction` runs statement by statement outside a transaction, for `CREATE INDEX CONCURRENTLY` on filled tables.
@@ -316,6 +316,7 @@ What every install that adopts the package gets the same way:
 - Numeric fields compare as numbers, counting the strings Elasticsearch coerces (`"5.0"` is 5). An integer type (`long`, `integer`, `short`, `byte`) truncates fractions as Elasticsearch indexes them (`5.7` is 5, `-5.7` is -5), and an `avg` sort rounds to a whole number as Elasticsearch does. `half_float` and `scaled_float` fields, whose values Elasticsearch rounds, are refused.
 - A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match; a `bool` with no `must` or `filter` needs one even when `minimum_should_match` works out to 0.
 - A `bool` with only `must_not` clauses matches every other document, or none with `adjust_pure_negative: false`.
+- A date `term` covers the precision its value gives, as Elasticsearch runs it as a range: `2026-11-25` matches that whole day, `now/d` today.
 - Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset; a `gt` or `lte` date that leaves out its time means its last millisecond, and adding months stops at the month's last day.
 - Dates are read with the query's `format`, else the field's mapping format, and a number is read as its text. An epoch value with a time zone other than UTC is refused, as Elasticsearch refuses it.
 - A number field with several values matches a range when one value is within every bound, and sorts by its values as the sort's `mode` says (the smallest ascending, the largest descending, by default).
@@ -340,7 +341,7 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
 | Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
 | Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
-| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, fields with a `null_value` or `index: false`, sorts on fields with `doc_values: false`, dates in a format other than `strict_date_optional_time`, `epoch_millis`, `epoch_second`, `yyyy` or `yyyy-MM-dd`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, text fields with an analyzer other than `standard`, fields with a `null_value` or `index: false`, sorts on fields with `doc_values: false`, dates in a format other than `strict_date_optional_time`, `epoch_millis`, `epoch_second`, `yyyy` or `yyyy-MM-dd`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
 | Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
 | Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
 | An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |

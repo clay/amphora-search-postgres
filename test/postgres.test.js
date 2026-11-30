@@ -9,6 +9,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const searchPostgres = require('..');
 const translator = require('../lib/translator');
 const values = require('../lib/values');
+const writerModule = require('../lib/writer');
 const fixtures = require('./fixtures/indices');
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
@@ -38,6 +39,15 @@ const ARTICLES = [
 ];
 
 /**
+ * Waits a few milliseconds, so PGlite's clock moves on.
+ *
+ * @returns {Promise} resolves after the wait
+ */
+function later() {
+  return new Promise(resolve => setTimeout(resolve, 5));
+}
+
+/**
  * A `pg`-shaped driver over one PGlite database.
  *
  * @param {PGlite} db - the database
@@ -49,7 +59,7 @@ function pgliteDriver(db) {
    *
    * @param {string} sql - the SQL
    * @param {Array} [params] - its parameters
-   * @returns {Promise<Object>} `{ rows }`
+   * @returns {Promise<Object>} `{ rows, rowCount }`
    */
   function query(sql, params) {
     if (!params && /;\s*\S/.test(sql.trim().replace(/;\s*$/, ''))) {
@@ -189,6 +199,9 @@ const CASES = [
     ['a1', 'a4', 'a7']],
   ['sort by the largest of several tags, as the mode asks', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } },
     { sort: [{ tags: { order: 'asc', mode: 'max' } }] }), ['a4', 'a7', 'a1']],
+  ['a date term matches its whole day', articleBool({ filter: { term: { date: '2026-11-25' } } }), ['a1', 'a3', 'a6']],
+  ['date terms read date math over its precision', articleBool({ filter: { terms: { date: ['2026-11-24', 'now/d'] } } }),
+    ['a1', 'a2', 'a3', 'a6']],
   ['a boolean false matches an empty string, which Elasticsearch reads as false', articleBool({ filter: { term: { hasAudio: false } } }),
     ['a2', 'a5', 'a7']],
   ['a boolean true matches true and "true"', articleBool({ filter: { terms: { hasAudio: [true] } } }), ['a1', 'a3', 'a5']],
@@ -265,9 +278,10 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
-      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'package_migrations', 'products', 'schema_migrations']);
+      expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'package_migrations', 'products',
+        'schema_migrations']);
     });
 
     it('add each declared column as a stored column', async () => {
@@ -559,6 +573,28 @@ describe('postgres', function () {
       expect(run).to.include({ rewritten: 1, added: 0, deleted: 2, failed: 1 });
       expect(stored.rows.map(row => row.id)).to.eql(['example.com/_components/product/instances/x1@published']);
       expect(stored.rows[0].doc.tags).to.eql(['kitchen', 'sale']);
+    });
+
+    it('never replace a copy written, or bring back one deleted, after they read their source', async () => {
+      const id = 'example.com/_components/product/instances/live@published';
+      const readAt = await writerModule.readTime(db);
+
+      await products.writer.put('products', id, { title: 'Live' });
+      await products.writer.put('products', `${id}-gone`, { title: 'Gone' });
+      await products.writer.del('products', `${id}-gone`);
+
+      expect(await products.writer.putFromSource('products', id, { title: 'Stale' }, readAt)).to.equal('newer');
+      expect(await products.writer.putFromSource('products', `${id}-gone`, { title: 'Gone' }, readAt)).to.equal('newer');
+      expect(await products.writer.deleteFromSource('products', id, readAt)).to.equal('newer');
+      expect((await db.query('SELECT doc FROM search.products WHERE id = $1', [id])).rows[0].doc).to.eql({ title: 'Live' });
+      expect((await db.query('SELECT id FROM search.products WHERE id = $1', [`${id}-gone`])).rows).to.eql([]);
+
+      // PGlite's clock counts milliseconds, so a read in the same millisecond as a write would count as no later.
+      await later();
+      expect(await products.writer.putFromSource('products', id, { title: 'Rebuilt' }, await writerModule.readTime(db))).to.equal('written');
+      expect((await db.query('SELECT doc FROM search.products WHERE id = $1', [id])).rows[0].doc).to.eql({ title: 'Rebuilt' });
+      await later();
+      expect(await products.writer.deleteFromSource('products', id, await writerModule.readTime(db))).to.equal('deleted');
     });
   });
 });
