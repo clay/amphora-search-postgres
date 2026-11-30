@@ -704,7 +704,7 @@ describe('postgres', function () {
     it('copy an index without a source from Elasticsearch, then remove what Elasticsearch doesn\'t have', async () => {
       const copied = 'example.com/_components/product/instances/es1@published';
       const pages = [[{ _id: copied, _source: { title: 'Copied one', tags: ['es'] }, sort: [copied] }], []];
-      const es = { indices: { refresh: async () => ({}) }, search: async ({ body }) => ({ hits: { hits: pages[body.search_after ? 1 : 0] } }) };
+      const es = { indices: { refresh: async () => ({ _shards: { total: 2, successful: 1, failed: 0 } }) }, search: async ({ body }) => ({ hits: { hits: pages[body.search_after ? 1 : 0] } }) };
       const indices = fixtures.indices();
 
       delete indices.products.source;
