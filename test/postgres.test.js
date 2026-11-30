@@ -324,7 +324,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -339,6 +339,15 @@ describe('postgres', function () {
 
       expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [],
         flags: ['a', 'b'], keys: ['x', 'z'] });
+    });
+
+    it('read an integer type\'s numbers within its bounds, truncated as Elasticsearch reads each', async () => {
+      const { rows } = await db.query(`SELECT search.es_integers('[127.9, 128, -128.5, -129, "300", " 5 "]'::jsonb, 'byte') AS bytes,
+        search.es_integers('[2147483647, 2147483647.5, -2147483648, "-2147483649"]'::jsonb, 'integer') AS integers,
+        search.es_integers('["9223372036854775807.9", 9223372036854775808, -9223372036854775808]'::jsonb, 'long') AS longs`);
+
+      expect(rows[0]).to.eql({ bytes: ['127', '-128', '5'], integers: ['2147483647', '-2147483648'],
+        longs: ['9223372036854775807', '-9223372036854775808'] });
     });
 
     it('read a double field\'s numbers as the doubles Elasticsearch keeps, leaving out what Java reads as infinite', async () => {
