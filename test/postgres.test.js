@@ -15,18 +15,19 @@ const NOW = Date.parse('2026-11-25T12:00:00Z');
 const ARTICLES = [
   { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
     feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7,
-    section: 'NEWS', codes: ['ab', 'lengthy'], code: 'long-one', label: 'LONGER' },
+    section: 'NEWS', codes: ['ab', 'lengthy'], code: 'long-one', label: 'LONGER', hasAudio: true },
   { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
     feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000, section: 'Néws',
-    eventDates: ['2020-01-01', '2026-01-01'], wordCount: 5.7, codes: ['xyz', '😀😀😀'], code: 'abc', label: 'ÁBC' },
+    eventDates: ['2020-01-01', '2026-01-01'], wordCount: 5.7, codes: ['xyz', '😀😀😀'], code: 'abc', label: 'ÁBC', hasAudio: false },
   { id: 'a3', site: 'news', subsite: 'news-local', tags: ['tv'], date: '2026-11-25T09:00:00Z',
     canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story',
-    contributors: [{ name: 'Ana', role: 'photo' }, { name: 'Ben', role: 'words', share: [40, 60] }], codes: ['toolong'] },
+    contributors: [{ name: 'Ana', role: 'photo' }, { name: 'Ben', role: 'words', share: [40, 60] }], codes: ['toolong'],
+    hasAudio: 'true' },
   { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
     crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion',
-    contributors: { name: 'Cy', role: 'photo', share: 100 }, eventDates: '2024-06-01' },
+    contributors: { name: 'Cy', role: 'photo', share: 100 }, eventDates: '2024-06-01', extra: { note: 'secret', at: '2026-01-01' } },
   { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—',
-    authors: ['Mary Jane', 'Smith Jones'] },
+    authors: ['Mary Jane', 'Smith Jones'], hasAudio: [true, false] },
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
     syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0' },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
@@ -184,6 +185,15 @@ const CASES = [
     ['a1', 'a4', 'a7']],
   ['sort by the largest of several tags, as the mode asks', articleBool({ filter: { ids: { values: ['a1', 'a4', 'a7'] } } },
     { sort: [{ tags: { order: 'asc', mode: 'max' } }] }), ['a4', 'a7', 'a1']],
+  ['a disabled object keeps its contents unindexed', articleBool({ filter: { term: { 'extra.note': 'secret' } } }), []],
+  ['exists on a disabled object matches nothing', articleBool({ filter: { exists: { field: 'extra' } } }), []],
+  ['must_not clauses alone match the rest', articleBool({ must_not: [{ term: { tags: 'tv' } }] }), ['a4', 'a5', 'a7', 'a9']],
+  ['must_not clauses alone match nothing with adjust_pure_negative false', articleBool({ must_not: [{ term: { tags: 'tv' } }],
+    adjust_pure_negative: false }), []],
+  ['a boolean cursor of 0 pages past false', articleBool({ filter: { ids: { values: ['a1', 'a2', 'a3', 'a5', 'a6'] } } },
+    { sort: [{ hasAudio: 'asc' }, { _id: 'asc' }], search_after: [0, 'a2'] }), ['a5', 'a1', 'a3', 'a6']],
+  ['a boolean cursor may be "true"', articleBool({ filter: { ids: { values: ['a1', 'a2', 'a3', 'a5', 'a6'] } } },
+    { sort: [{ hasAudio: 'asc' }, { _id: 'asc' }], search_after: ['true', 'a1'] }), ['a3', 'a6']],
   ['site or crosspost, newsfeed, no subsite', articleBool({ must_not: [NO_SUBSITE],
     filter: [siteOrCrosspost('shopping'), { term: { 'feeds.newsfeed': true } }] }, NEWEST), ['a9']]
 ];
@@ -289,7 +299,8 @@ describe('postgres', function () {
         const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors\.normalized|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
           .test(JSON.stringify(query.body));
 
-        expect(sql.includes('d.f_') || !touched, name).to.equal(true);
+        // A query that can match nothing reads no field at all.
+        expect(sql.includes('d.f_') || !touched || sql.includes(' WHERE FALSE '), name).to.equal(true);
       });
     });
 
@@ -337,6 +348,14 @@ describe('postgres', function () {
 
       expect(last._id).to.equal('a5');
       expect(last.sort[0]).to.equal(translator.MISSING_LAST_ASC);
+    });
+
+    it('sort booleans by Elasticsearch\'s numbers, 1 for true and 0 for false', async () => {
+      const result = await engine.reader.search(articleBool({ filter: { ids: { values: ['a1', 'a2', 'a3', 'a5', 'a6'] } } },
+        { sort: [{ hasAudio: 'desc' }, { _id: 'asc' }] }), { now: NOW });
+
+      expect(result.hits.hits.map(hit => hit.sort)).to.eql([[1, 'a1'], [1, 'a3'], [1, 'a5'], [0, 'a2'],
+        [translator.MISSING_LAST_DESC, 'a6']]);
     });
 
     it('filter _source and answer counts and mget', async () => {

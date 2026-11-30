@@ -308,13 +308,14 @@ What every install that adopts the package gets the same way:
 
 `bool` (`must`, `filter`, `should`, `must_not`, `minimum_should_match`), `term`, `terms`, `match` and `match_phrase` (exact on keywords, full text on text fields), `prefix`, `exists`, `wildcard: "*"`, `range` with date math, `ids`, `match_all`, `constant_score` and filter-weight `function_score`; sorts, `from`/`size`, `search_after` and `_source` filtering. It follows Elasticsearch 6 where Postgres would otherwise differ:
 
-- A field the mapping leaves out (`dynamic: false`) matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
-- Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`.
+- A field the mapping leaves out (`dynamic: false`), or one inside a disabled object (`enabled: false`), matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
+- Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"`, and sort as Elasticsearch's 1 and 0, in `hit.sort` and `search_after` too.
 - Normalized keywords (`asciifolding`, `lowercase`, `uppercase`), whether a subfield or a field with its own normalizer, are normalized at write time, and query values the same way; a normalizer with other filters is refused.
 - A keyword longer than its field's `ignore_above` (counted in UTF-16 units, as Java counts) stays unindexed, as Elasticsearch leaves it: no query matches it, `exists` doesn't count it, and it sorts as missing.
 - A path through arrays of objects (`authors.name` over `authors: [{ name }]`) reads every object's value, as Elasticsearch flattens them, and a boolean or a flag also matches inside an array (`[true]`).
 - Numeric fields compare as numbers, counting the strings Elasticsearch coerces (`"5.0"` is 5). An integer type (`long`, `integer`, `short`, `byte`) truncates fractions as Elasticsearch indexes them (`5.7` is 5, `-5.7` is -5), and an `avg` sort rounds to a whole number as Elasticsearch does. `half_float` and `scaled_float` fields, whose values Elasticsearch rounds, are refused.
 - A `should` in filter context, or in a `bool` with no `must` or `filter`, needs one match; a `bool` with no `must` or `filter` needs one even when `minimum_should_match` works out to 0.
+- A `bool` with only `must_not` clauses matches every other document, or none with `adjust_pure_negative: false`.
 - Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset; a `gt` or `lte` date that leaves out its time means its last millisecond, and adding months stops at the month's last day.
 - Dates are read with the query's `format`, else the field's mapping format, and a number is read as its text. An epoch value with a time zone other than UTC is refused, as Elasticsearch refuses it.
 - A number field with several values matches a range when one value is within every bound, and sorts by its values as the sort's `mode` says (the smallest ascending, the largest descending, by default).

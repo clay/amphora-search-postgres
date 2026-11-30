@@ -70,6 +70,14 @@ _doc:
       type: keyword
       normalizer: folded
       ignore_above: 4
+    extra:
+      type: object
+      enabled: false
+      properties:
+        note:
+          type: keyword
+        at:
+          type: date
     feeds:
       type: object
       dynamic: true
