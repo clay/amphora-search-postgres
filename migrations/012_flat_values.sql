@@ -1,8 +1,9 @@
--- Elasticsearch flattens arrays inside arrays at any depth (`[["news"]]` indexes "news"), and coerces the numeric
--- strings Java parses, scientific notation included (`"1e3"` is 1000). These replace the helpers that read one level of
--- array and plain decimals. A value without a nested array, and a number without an exponent, read the same as before,
--- so stored columns and indexes keep their values; a document holding one gets the new values the next time it is
--- written, and a backfill rewrites them all. Each stays IMMUTABLE and unable to raise.
+-- Elasticsearch flattens arrays inside arrays at any depth (`[["news"]]` indexes "news"; `[[{ "x": true }]]` indexes
+-- x as true), and coerces the numeric strings Java parses, scientific notation included (`"1e3"` is 1000). These
+-- replace the helpers that read one level of array and plain decimals. A value without a nested array, and a number
+-- without an exponent, read the same as before, so stored columns and indexes keep their values; a document holding
+-- one gets the new values the next time it is written, and a backfill rewrites them all. Each stays IMMUTABLE and
+-- unable to raise.
 
 -- A value's items as Elasticsearch flattens them: a scalar or object as itself, an array's items at any depth, in
 -- document order.
@@ -71,4 +72,39 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     WHERE jsonb_typeof(item) = 'number'
       OR jsonb_typeof(item) = 'string' AND length(item #>> '{}') <= 1000
         AND (item #>> '{}') ~ '^\s*[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]{1,4})?\s*$')
+$$;
+
+-- Whether a boolean field's value indexes true, as Elasticsearch reads it: true or "true", alone or in arrays at any
+-- depth. Containment answers the usual value; only an array without one at its top level is read through es_keywords.
+CREATE OR REPLACE FUNCTION search.es_true(value jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT value @> 'true'::jsonb OR value @> '"true"'::jsonb
+    OR jsonb_typeof(value) = 'array' AND 'true' = ANY(search.es_keywords(value))
+$$;
+
+-- The true keys of a flag object, and of each object in an array of objects at any depth (`[[{ "x": true }]]`), as
+-- Elasticsearch flattens them. An index's `indexedFlags` are queried, and indexed by a GIN index columnsMigration
+-- writes, through this expression.
+CREATE OR REPLACE FUNCTION search.es_flags(value jsonb) RETURNS text[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT ARRAY(
+    SELECT DISTINCT e.key
+    FROM jsonb_array_elements(CASE jsonb_typeof(value)
+        WHEN 'object' THEN jsonb_build_array(value)
+        WHEN 'array' THEN CASE WHEN value @? 'strict $[*] ? (@.type() == "array")' THEN search.es_items(value) ELSE value END
+        ELSE '[]'::jsonb
+      END) AS o,
+      jsonb_each(CASE jsonb_typeof(o) WHEN 'object' THEN o ELSE '{}'::jsonb END) AS e
+    WHERE search.es_true(e.value)
+    ORDER BY e.key)
+$$;
+
+-- The keys of a flag object that `term: { "field.key": true }` matches: the value is true or "true", or an array at any
+-- depth holding one.
+CREATE OR REPLACE FUNCTION search.es_true_keys(value jsonb) RETURNS text[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT CASE jsonb_typeof(value)
+    WHEN 'object' THEN ARRAY(SELECT e.key FROM jsonb_each(value) AS e WHERE search.es_true(e.value) ORDER BY e.key)
+    ELSE ARRAY[]::text[]
+  END
 $$;

@@ -333,9 +333,12 @@ describe('postgres', function () {
     it('read arrays inside arrays and numbers in scientific notation, as Elasticsearch flattens and coerces them', async () => {
       const { rows } = await db.query(`SELECT search.es_keywords('[["news", ["deep"]], "top"]'::jsonb) AS keywords,
         search.es_numbers('[" 1e3 ", "+5", ".5", [7]]'::jsonb) AS numbers, search.es_exists('[[null]]'::jsonb) AS present,
-        search.es_numbers(to_jsonb('0.' || repeat('0', 20000) || '1')) AS overlong`);
+        search.es_numbers(to_jsonb('0.' || repeat('0', 20000) || '1')) AS overlong,
+        search.es_flags('[[{"b": [[true]]}], {"a": "true", "c": false, "d": [false]}]'::jsonb) AS flags,
+        search.es_true_keys('{"x": [[true]], "y": [false], "z": "true"}'::jsonb) AS keys`);
 
-      expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [] });
+      expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [],
+        flags: ['a', 'b'], keys: ['x', 'z'] });
     });
 
     it('keep every GIN index\'s pending list at 64 kB', async () => {
