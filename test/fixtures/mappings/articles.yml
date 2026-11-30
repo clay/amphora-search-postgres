@@ -1,0 +1,113 @@
+settings:
+  analysis:
+    normalizer:
+      folded:
+        type: custom
+        filter:
+          - asciifolding
+          - lowercase
+
+_doc:
+  dynamic: false
+  properties:
+    headline:
+      type: text
+    teaser:
+      type: text
+    authors:
+      type: text
+      fields:
+        normalized:
+          type: keyword
+          normalizer: folded
+    secondaryAttribution:
+      type: text
+      fields:
+        normalized:
+          type: keyword
+          normalizer: folded
+    tags:
+      type: keyword
+    normalizedTags:
+      type: keyword
+    date:
+      type: date
+    publishTime:
+      type: date
+    modifiedAt:
+      type: date
+      format: epoch_second
+    eventDates:
+      type: date
+    canonicalUrl:
+      type: keyword
+    section:
+      type: keyword
+      normalizer: folded
+    contributors:
+      properties:
+        name:
+          type: keyword
+        role:
+          type: keyword
+        share:
+          type: integer
+    pageUri:
+      type: keyword
+    site:
+      type: keyword
+    subsite:
+      type: keyword
+    syndicatedUrl:
+      type: keyword
+    code:
+      type: keyword
+      ignore_above: 4
+      fields:
+        day:
+          type: date
+          format: yyyy-MM-dd
+    codes:
+      type: keyword
+      ignore_above: 4
+    label:
+      type: keyword
+      normalizer: folded
+      ignore_above: 4
+    edition:
+      type: keyword
+      normalizer: lowercase
+    extra:
+      type: object
+      enabled: false
+      properties:
+        note:
+          type: keyword
+        at:
+          type: date
+    feeds:
+      type: object
+      dynamic: true
+      properties:
+        rss:
+          type: boolean
+        newsfeed:
+          type: boolean
+    crosspost:
+      type: object
+      dynamic: true
+      properties:
+        site:
+          type: boolean
+    featureTypes:
+      type: object
+      dynamic: true
+      properties:
+        feature:
+          type: boolean
+        news:
+          type: boolean
+    wordCount:
+      type: integer
+    hasAudio:
+      type: boolean
