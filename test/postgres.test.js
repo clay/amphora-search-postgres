@@ -36,7 +36,7 @@ const ARTICLES = [
     syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0',
     contributors: { unknown: 'x' } },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
-    authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }], hasAudio: '' },
+    authors: 'JANE DOE', headline: 'Date only', teaser: '', featureTypes: [{ news: true }], hasAudio: '', normalizedTags: [['nested-tag']] },
   { id: 'a9', site: 'homes', tags: ['edge'], date: '2020-05-01T00:00:00Z', publishTime: '2020-05-02T00:00:00Z',
     canonicalUrl: 'http://www.example.net/a9.html', crosspost: { shopping: 'true' }, feeds: { newsfeed: [true], rss: 'false' },
     normalizedTags: ['edge-tag'], secondaryAttribution: ['Pat Lee'], headline: 'Edge cases', wordCount: [2, 10] }
@@ -168,6 +168,8 @@ const CASES = [
   ['feed flag true, including inside an array', articleBool({ filter: { term: { 'feeds.newsfeed': true } } }, NEWEST), ['a1', 'a9']],
   ['feed flag false keeps containment, "false" string too', articleBool({ filter: { term: { 'feeds.rss': false } } }, NEWEST), ['a2', 'a9']],
   ['normalizedTags match', articleBool({ filter: { match: { normalizedTags: 'edge-tag' } } }), ['a9']],
+  ['a keyword inside an array inside an array matches, as Elasticsearch flattens it', articleBool({ filter: { term: {
+    normalizedTags: 'nested-tag' } } }), ['a7']],
   ['secondary attribution, normalized', articleBool({ filter: { match_phrase: { 'secondaryAttribution.normalized': 'Pat Lee' } } }), ['a9']],
   ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
     ['a9', 'a1']],
@@ -322,10 +324,18 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
+    });
+
+    it('read arrays inside arrays and numbers in scientific notation, as Elasticsearch flattens and coerces them', async () => {
+      const { rows } = await db.query(`SELECT search.es_keywords('[["news", ["deep"]], "top"]'::jsonb) AS keywords,
+        search.es_numbers('[" 1e3 ", "+5", ".5", [7]]'::jsonb) AS numbers, search.es_exists('[[null]]'::jsonb) AS present,
+        search.es_numbers(to_jsonb('0.' || repeat('0', 20000) || '1')) AS overlong`);
+
+      expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [] });
     });
 
     it('keep every GIN index\'s pending list at 64 kB', async () => {
