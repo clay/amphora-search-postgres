@@ -60,6 +60,16 @@ _doc:
       type: keyword
     syndicatedUrl:
       type: keyword
+    code:
+      type: keyword
+      ignore_above: 4
+    codes:
+      type: keyword
+      ignore_above: 4
+    label:
+      type: keyword
+      normalizer: folded
+      ignore_above: 4
     feeds:
       type: object
       dynamic: true

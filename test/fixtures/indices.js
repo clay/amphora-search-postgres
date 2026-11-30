@@ -15,11 +15,11 @@ function indices() {
   return {
     articles: {
       mapping: MAPPINGS.articles,
-      singleValued: ['site', 'subsite', 'canonicalUrl', 'pageUri'],
+      singleValued: ['site', 'subsite', 'canonicalUrl', 'pageUri', 'code'],
       columns: [
         'date', 'publishTime', 'site', 'subsite', 'canonicalUrl', 'pageUri', 'tags', 'normalizedTags', 'syndicatedUrl',
         { field: 'syndicatedUrl', as: 'exists' }, 'authors.normalized', 'secondaryAttribution.normalized',
-        { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }
+        { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }, 'code', 'codes', { field: 'codes', as: 'exists' }
       ],
       arrayPrefix: false,
       multiValuedDates: ['eventDates']

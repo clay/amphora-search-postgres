@@ -16,7 +16,10 @@ ALTER TABLE search.articles
   ADD COLUMN IF NOT EXISTS f_authors_normalized text[] GENERATED ALWAYS AS (search.es_keywords(norm->'authors.normalized')) STORED,
   ADD COLUMN IF NOT EXISTS f_secondary_attribution_normalized text[] GENERATED ALWAYS AS (search.es_keywords(norm->'secondaryAttribution.normalized')) STORED,
   ADD COLUMN IF NOT EXISTS f_crosspost text[] GENERATED ALWAYS AS (search.es_true_keys(doc->'crosspost')) STORED,
-  ADD COLUMN IF NOT EXISTS f_feeds text[] GENERATED ALWAYS AS (search.es_true_keys(doc->'feeds')) STORED;
+  ADD COLUMN IF NOT EXISTS f_feeds text[] GENERATED ALWAYS AS (search.es_true_keys(doc->'feeds')) STORED,
+  ADD COLUMN IF NOT EXISTS f_code text GENERATED ALWAYS AS (search.es_keyword_up_to((doc->>'code'), 4)) STORED,
+  ADD COLUMN IF NOT EXISTS f_codes text[] GENERATED ALWAYS AS (search.es_keywords_up_to(doc->'codes', 4)) STORED,
+  ADD COLUMN IF NOT EXISTS f_has_codes boolean GENERATED ALWAYS AS ((cardinality(search.es_keywords_up_to(doc->'codes', 4)) > 0)) STORED;
 
 CREATE INDEX IF NOT EXISTS articles_f_date_idx ON search.articles (f_date DESC NULLS LAST, id);
 CREATE INDEX IF NOT EXISTS articles_f_publish_time_idx ON search.articles (f_publish_time DESC NULLS LAST, id);
@@ -31,5 +34,7 @@ CREATE INDEX IF NOT EXISTS articles_f_authors_normalized_idx ON search.articles 
 CREATE INDEX IF NOT EXISTS articles_f_secondary_attribution_normalized_idx ON search.articles USING gin (f_secondary_attribution_normalized);
 CREATE INDEX IF NOT EXISTS articles_f_crosspost_idx ON search.articles USING gin (f_crosspost);
 CREATE INDEX IF NOT EXISTS articles_f_feeds_idx ON search.articles USING gin (f_feeds);
+CREATE INDEX IF NOT EXISTS articles_f_code_idx ON search.articles (f_code);
+CREATE INDEX IF NOT EXISTS articles_f_codes_idx ON search.articles USING gin (f_codes);
 
 ANALYZE search.articles;

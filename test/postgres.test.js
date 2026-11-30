@@ -15,13 +15,13 @@ const NOW = Date.parse('2026-11-25T12:00:00Z');
 const ARTICLES = [
   { id: 'a1', site: 'news', tags: ['tv', 'comedy'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a1.html',
     feeds: { rss: true }, featureTypes: { news: true }, authors: ['Jane Doé'], headline: 'Spider-Man returns to the big screen', wordCount: 7,
-    section: 'NEWS' },
+    section: 'NEWS', codes: ['ab', 'lengthy'], code: 'long-one', label: 'LONGER' },
   { id: 'a2', site: 'news', tags: ['tv'], date: '2026-11-24T10:00:00Z', canonicalUrl: 'http://www.example.com/press/a2.html',
     feeds: { rss: false }, authors: ['John Smith'], headline: 'Press release', modifiedAt: 1700000000, section: 'Néws',
-    eventDates: ['2020-01-01', '2026-01-01'] },
+    eventDates: ['2020-01-01', '2026-01-01'], wordCount: 5.7, codes: ['xyz', '😀😀😀'], code: 'abc', label: 'ÁBC' },
   { id: 'a3', site: 'news', subsite: 'news-local', tags: ['tv'], date: '2026-11-25T09:00:00Z',
     canonicalUrl: 'http://local.example.com/article/a3.html', headline: 'Subsite story',
-    contributors: [{ name: 'Ana', role: 'photo' }, { name: 'Ben', role: 'words', share: [40, 60] }] },
+    contributors: [{ name: 'Ana', role: 'photo' }, { name: 'Ben', role: 'words', share: [40, 60] }], codes: ['toolong'] },
   { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
     crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion',
     contributors: { name: 'Cy', role: 'photo', share: 100 }, eventDates: '2024-06-01' },
@@ -123,6 +123,10 @@ const CASES = [
   ['exists on empty string keyword', articleBool({ filter: { exists: { field: 'syndicatedUrl' } } }), ['a6']],
   ['match on text field', articleBool({ filter: { match: { headline: 'spider man' } } }), ['a1']],
   ['ids', articleBool({ filter: { ids: { values: ['a2', 'a7', 'nope'] } } }, NEWEST), ['a2', 'a7']],
+  ['should clauses alone need one, even at minimum_should_match 0', articleBool({ should: [{ term: { tags: 'tv' } }],
+    minimum_should_match: 0 }, NEWEST), ['a1', 'a6', 'a3', 'a2']],
+  ['filter-context should clauses alone need one at 0% too', articleBool({ filter: { bool: { should: [{ term: { tags: 'movies' } },
+    { term: { tags: 'politics' } }], minimum_should_match: '0%' } } }, { sort: [{ date: 'asc' }] }), ['a7', 'a5']],
   ['should with minimum_should_match 2', articleBool({ should: ['tv', 'comedy', 'drama'].map(tag => ({ term: { tags: tag } })),
     minimum_should_match: 2 }, NEWEST), ['a1', 'a6']],
   ['every should clause required', articleBool({ should: [{ match: { tags: 'tv' } }, { match: { tags: 'drama' } }],
@@ -139,9 +143,20 @@ const CASES = [
   ['sort by publishTime, missing last', articleBool({ filter: { ids: { values: ['a1', 'a9'] } } }, { sort: [{ publishTime: 'desc' }] }),
     ['a9', 'a1']],
   ['numeric range matches any one of several values', articleBool({ filter: { range: { wordCount: { gte: 5 } } } }, NEWEST),
-    ['a1', 'a6', 'a9']],
-  ['numeric range needs one value within every bound', articleBool({ filter: { range: { wordCount: { gte: 3, lte: 5 } } } }), ['a6']],
-  ['numeric term matches a coerced string', articleBool({ filter: { term: { wordCount: 5 } } }), ['a6']],
+    ['a1', 'a6', 'a2', 'a9']],
+  ['numeric range needs one value within every bound', articleBool({ filter: { range: { wordCount: { gte: 3, lte: 5 } } } }), ['a2', 'a6']],
+  ['numeric term matches a coerced string', articleBool({ filter: { term: { wordCount: 5 } } }), ['a2', 'a6']],
+  ['an integer field truncates a fraction, as Elasticsearch indexes it', articleBool({ filter: { range: { wordCount: { gt: 5 } } } }),
+    ['a1', 'a9']],
+  ['a fraction never equals an integer field\'s value', articleBool({ filter: { term: { wordCount: 5.7 } } }), []],
+  ['ignore_above leaves a long keyword unindexed', articleBool({ filter: { terms: { codes: ['lengthy', 'toolong'] } } }), []],
+  ['ignore_above counts UTF-16 units, as Java does', articleBool({ filter: { term: { codes: '😀😀😀' } } }), []],
+  ['ignore_above keeps the short values of an array', articleBool({ filter: { term: { codes: 'ab' } } }), ['a1']],
+  ['exists needs a value short enough to index', articleBool({ filter: { exists: { field: 'codes' } } }), ['a1', 'a2']],
+  ['exists on a single-valued keyword past ignore_above', articleBool({ filter: { exists: { field: 'code' } } }), ['a2']],
+  ['a normalized keyword past ignore_above stays unindexed', articleBool({ filter: { terms: { label: ['longer', 'abc'] } } }), ['a2']],
+  ['a keyword past ignore_above sorts as missing', articleBool({ filter: { ids: { values: ['a1', 'a2'] } } }, { sort: [{ code: 'desc' }] }),
+    ['a2', 'a1']],
   ['keyword with its own normalizer', articleBool({ filter: { term: { section: 'news' } } }), ['a1', 'a2']],
   ['path through an array of objects', articleBool({ filter: { term: { 'contributors.role': 'photo' } } }), ['a3', 'a4']],
   ['one object of an array names the term', articleBool({ filter: { term: { 'contributors.name': 'Ben' } } }), ['a3']],
@@ -233,7 +248,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'package_migrations', 'products', 'schema_migrations']);
     });
@@ -242,7 +257,7 @@ describe('postgres', function () {
       const columns = await db.query(`SELECT column_name FROM information_schema.columns
         WHERE table_schema = 'search' AND table_name = 'articles' AND is_generated = 'ALWAYS' ORDER BY column_name`);
 
-      expect(columns.rows.map(row => row.column_name)).to.have.length(14);
+      expect(columns.rows.map(row => row.column_name)).to.have.length(17);
       expect(engine.checkColumns()).to.eql([]);
     });
   });
