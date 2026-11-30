@@ -118,7 +118,7 @@ Builds one engine. Nothing is shared between two engines in one process.
 
 | Option | What it is |
 |---|---|
-| `indices` | Index name (without prefix) → index options, below. Only these indices are copied, each into `search.<name>` with `-` as `_`. Two names that would share a table are refused, and so is a name over 48 characters, since Postgres keeps only 63 bytes of a name and would cut the names built from its table short. |
+| `indices` | Index name (without prefix) → index options, below. Only these indices are copied, each into `search.<name>` with `-` as `_`. Two names that would share a table are refused, and so is a name over 48 characters, since Postgres keeps only 63 bytes of a name and would cut the names built from its table short, and any name that would make a table or index share its name with another the package builds in the `search` schema (an index named `articles_written_at_idx` beside `articles`), since Postgres names tables and indexes from one set. |
 | `prefix` | The prefix amphora-search puts before index names (its `ELASTIC_PREFIX`). |
 | `pg` | Postgres: `connectionString` or `host`, `port`, `user`, `password`, `database`, `ssl`; `readPool` (5) and `writePool` (3) connections; `readTimeoutMs` (1000, the default when the switch names none) and `writeTimeoutMs` (5000); `applicationName`; `driver`, a module shaped like `pg`. |
 | `migrations` | A folder, or a list of folders, of the site's own migrations. |
