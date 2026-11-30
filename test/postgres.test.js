@@ -324,7 +324,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -339,6 +339,12 @@ describe('postgres', function () {
 
       expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [],
         flags: ['a', 'b'], keys: ['x', 'z'] });
+    });
+
+    it('read a negative zero as Java does, from a string or a negative value too small for a double', async () => {
+      const { rows } = await db.query('SELECT search.es_doubles(\'["-0.0", " -0 ", "0", 0, -1e-400, "-1e-400", 1e-400, "x", -2.5]\'::jsonb) AS doubles');
+
+      expect(rows[0].doubles.map(value => Object.is(value, -0) ? '-0' : value)).to.eql(['-0', '-0', 0, 0, '-0', '-0', 0, -2.5]);
     });
 
     it('read an integer type\'s numbers within its bounds, truncated as Elasticsearch reads each', async () => {
@@ -509,6 +515,8 @@ describe('postgres', function () {
       await engine.writer.put('products', 'malformed', { title: 'Malformed', price: 'foo' });
       await engine.writer.put('products', 'huge', { title: 'Huge', price: 2 ** 63 });
       await engine.writer.put('products', 'bigger', { title: 'Bigger', price: 1e20 });
+      await engine.writer.put('products', 'negative-zero', { title: 'Negative zero', price: '-0.0' });
+      await engine.writer.put('products', 'zero', { title: 'Zero', price: 0 });
 
       try {
         expect(await ids(engine, products({ term: { price: '9007199254740993' } }))).to.eql(['exact']);
@@ -517,7 +525,17 @@ describe('postgres', function () {
         expect((await engine.reader.search(products({ ids: { values: ['exact', 'next'] } }), { now: NOW })).hits.hits.map(hit => hit.sort))
           .to.eql([[1, 'next'], [9007199254740992, 'exact']]);
         // A value no number reads from, which Elasticsearch leaves out under ignore_malformed, isn't there.
-        expect(await ids(engine, products({ exists: { field: 'price' } }))).to.eql(['next', 'exact', 'huge', 'bigger']);
+        expect(await ids(engine, products({ exists: { field: 'price' } })))
+          .to.have.members(['next', 'exact', 'huge', 'bigger', 'negative-zero', 'zero']);
+
+        // Elasticsearch tells -0.0 from 0, ordering it just below.
+        const zeros = { ids: { values: ['negative-zero', 'zero', 'next'] } };
+
+        expect(await ids(engine, products({ bool: { filter: [zeros, { term: { price: 0 } }] } }))).to.eql(['zero']);
+        expect(await ids(engine, products({ bool: { filter: [zeros, { term: { price: '-0.0' } }] } }))).to.eql(['negative-zero']);
+        expect(await ids(engine, products({ bool: { filter: [zeros, { range: { price: { gte: 0, lt: 2 } } }] } }))).to.eql(['zero', 'next']);
+        expect(await ids(engine, products({ bool: { filter: [zeros, { range: { price: { lt: 0 } } }] } }))).to.eql(['negative-zero']);
+        expect(await ids(engine, products({ bool: { filter: [zeros, { range: { price: { gt: '-0', lte: 0 } } }] } }))).to.eql(['zero']);
 
         // A price of 2^63 is a real cursor, not Long.MAX standing in for a missing price; a missing one sorts at infinity.
         const page = { index: 'products', body: { query: { ids: { values: ['huge', 'bigger', 'malformed'] } }, sort: [{ price: 'asc' }], size: 1 } };
@@ -530,7 +548,8 @@ describe('postgres', function () {
         expect(second.hits.hits.map(hit => hit._id)).to.eql(['bigger']);
         expect(all.hits.hits.map(hit => hit.sort[0])).to.eql([2 ** 63, 1e20, 'Infinity']);
       } finally {
-        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\', \'huge\', \'bigger\')');
+        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\', \'huge\', \'bigger\', '
+          + '\'negative-zero\', \'zero\')');
       }
     });
 
