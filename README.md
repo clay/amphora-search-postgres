@@ -46,7 +46,7 @@ npm install amphora-search-postgres
   - `es`: Elasticsearch answers.
   - `shadow`: Elasticsearch answers; for a sample, Postgres answers too, after Elasticsearch and off the request path, and the two answers are compared and logged.
   - `pg`: Postgres answers; a refusal or an error falls back to Elasticsearch.
-- **Repair.** Backfills and hourly repairs rebuild documents from the site's own data, not from Elasticsearch, so the copy doesn't inherit Elasticsearch's gaps. They never replace a copy a live write stored after they read their source, nor bring back a document deleted since: deletes are remembered for a day in `search.deletions`.
+- **Repair.** Backfills and hourly repairs rebuild documents from the site's own data, not from Elasticsearch, so the copy doesn't inherit Elasticsearch's gaps; an index without a source is copied from Elasticsearch's own records. They never replace a copy a live write stored after they read their source, nor bring back a document deleted since: deletes are remembered for a day in `search.deletions`. Repairs also recount how many documents hold each listed term.
 
 Every switch is off until the site turns it on, and with every switch off the engine does nothing: no tables, no connections, no change to any query.
 
@@ -136,7 +136,10 @@ Builds one engine. Nothing is shared between two engines in one process.
 | `singleValued` | Keyword fields that never hold an array. They are compared as plain text, so an index on `doc->>'field'` (or a stored column) serves them. |
 | `multiValuedDates` | Date fields that can hold several dates. The writer keeps every date and queries read them all. Other date fields keep their first date, which an index or a stored column can serve; the writer logs and counts (`severalDates`) any document where such a field holds several. |
 | `columns` | Stored columns (see [Stored columns](#stored-columns)). |
-| `arrayPrefix` | `false` refuses `prefix` queries on multi-valued keyword fields, which no index serves on a big table, so Elasticsearch keeps answering them. |
+| `arrayPrefix` | `false` refuses `prefix` queries on multi-valued keyword fields, which no index serves on a big table, so Elasticsearch keeps answering them (unless the field's terms are listed, below). |
+| `termLists` | Top-level keyword fields whose terms the engine lists in `search.terms`, with how many documents hold each. A `prefix` on one expands to the listed terms it matches, which the field's index then finds; `more_like_this` weighs its terms by how rare they are. |
+| `wordLists` | Text and keyword fields whose words (a keyword field's whole values) the engine lists in `search.words`, for `multi_match` with typo correction. The engine installs `pg_trgm` in the `search` schema for these. |
+| `indexedFlags` | Top-level flag objects queried by their true keys through a GIN index on the expression (written by `columnsMigration`), with no stored column and no table rewrite. |
 | `dateField` | The date field that orders documents newest first, for parity reports. Default `date` when the mapping has one. |
 | `source` | The site's document builder, for backfills and repairs (see [Sources](#sources)). |
 
@@ -149,9 +152,10 @@ Builds one engine. Nothing is shared between two engines in one process.
 | `search(route, query, es)`, `count(route, query, es)`, `mget(route, request, es)` | Run a routed query; `es` is `() => Promise` of Elasticsearch's answer. |
 | `translate(query)`, `translateCount(query)`, `check(query, op)` | The SQL for a request, or whether it would be refused and why. |
 | `reader.search(query, { total })`, `reader.count(query)`, `reader.mget(index, ids, fields)` | Answer from Postgres directly, in Elasticsearch 6's shapes. |
-| `compare({ op, query, total })` | Runs one request on both backends and compares the answers. |
+| `reader.explain(query)` | The plan Postgres runs a search with, under `EXPLAIN (ANALYZE, BUFFERS)`: the search runs for real, read-only. |
+| `compare({ op, query, total, explain })` | Runs one request on both backends and compares the answers; `explain: true` adds the plan Postgres ran the search with. |
 | `parity(index, { sample })` | Counts both sides and compares the newest documents of each. |
-| `backfill(index, { since, until, limit })` | Fills an index's table from its source. |
+| `backfill(index, { source, since, until, limit })` | Fills an index's table from its source; an index without one, or `source: 'elasticsearch'`, is copied from Elasticsearch's own records, then rows Elasticsearch doesn't have are removed. |
 | `startRepairs()` | Starts the hourly repair timer; each tick does nothing unless the `reconcile` switch is on. |
 | `repair.runOnce({ lookbackHours })` | One repair run now. |
 | `migrate()` | Applies pending migrations and makes every index's table. |
@@ -226,7 +230,7 @@ it('stores exactly what the translator would compute', () => {
 
 Migrations run in the app, behind a Postgres advisory lock, once something needs the tables. There are two namespaces, recorded apart, so a package upgrade never collides with a site's own migrations:
 
-- the package's (`search.package_migrations`): the SQL helpers, the table every index gets, and `search.deletions`, which backfills and repairs check before they write;
+- the package's (`search.package_migrations`): the SQL helpers, the table every index gets, `search.deletions`, which backfills and repairs check before they write, and the term and word lists (`search.terms`, `search.words`). Every GIN index in the schema keeps a 64 kB pending list, so a search never reads a long backlog of unmerged entries; `search.limit_gin_pending_lists()` sets it on indexes a site writes by hand. After the tables, the runner keeps each index's list triggers in step with its `termLists` and `wordLists`, filling a newly listed field once, and installs `pg_trgm` in the `search` schema when an index lists words (it stops with a clear error if `pg_trgm` lives in another schema);
 - the site's (`search.schema_migrations`): stored columns, indexes, anything else.
 
 Every index in `indices` gets its table between the two. Files are named `NNN_name.sql` and run in order, each once, with a checksum: never edit an applied file, add a new one. A file whose first line is `-- no-transaction` runs statement by statement outside a transaction, for `CREATE INDEX CONCURRENTLY` on filled tables.
@@ -282,11 +286,11 @@ A caller can also be passed in: `engine.route('search', query, { caller: 'homepa
 | `status` | Switches, migrations, table sizes, copy and shadow counters. |
 | `census` | Query shapes this process has logged, busiest first. |
 | `migrate` | Applies pending migrations. |
-| `backfill?index=&since=&until=&limit=` | Starts a backfill job from the index's source. |
+| `backfill?index=&source=&since=&until=&limit=` | Starts a backfill job from the index's source, or from Elasticsearch (`source=elasticsearch`, or an index without a source). |
 | `parity?index=&sample=` | Starts a parity report job. |
 | `reconcile?lookbackHours=` | Starts one repair run. |
 | `job` | The current or last job. |
-| `compare` | `{ op, query, total }` on both backends, with the SQL. |
+| `compare` | `{ op, query, total, explain }` on both backends, with the SQL; `explain: true` adds the plan Postgres ran it with. |
 | `compare-batch` | `{ requests: [...] }`, up to 200. |
 | `override` | Only when the site passes `override(value, ttlMs)`: switches every process reads for a while, `{ settings, hours }`; `{}` clears them. |
 
@@ -306,7 +310,7 @@ What every install that adopts the package gets the same way:
 
 ## What the translator answers
 
-`bool` (`must`, `filter`, `should`, `must_not`, `minimum_should_match`), `term`, `terms`, `match` and `match_phrase` (exact on keywords, full text on text fields), `prefix`, `exists`, `wildcard: "*"`, `range` with date math, `ids`, `match_all`, `constant_score` and filter-weight `function_score`; sorts, `from`/`size`, `search_after` and `_source` filtering. It follows Elasticsearch 6 where Postgres would otherwise differ:
+`bool` (`must`, `filter`, `should`, `must_not`, `minimum_should_match`), `term`, `terms`, `match` and `match_phrase` (exact on keywords, full text on text fields), `prefix`, `exists`, `wildcard: "*"`, `range` with date math, `ids`, `match_all`, `constant_score`, filter-weight `function_score`, `more_like_this` on one keyword field, and `multi_match` (`best_fields` over word-listed fields, exact or with `fuzziness: AUTO` and `max_expansions: 1`); sorts, `from`/`size`, `search_after` and `_source` filtering. It follows Elasticsearch 6 where Postgres would otherwise differ:
 
 - A field the mapping leaves out (`dynamic: false`), or one inside a disabled object (`enabled: false`), matches nothing, even when it is in the document; fields under a dynamic object stay searchable.
 - Keywords match exactly and case-sensitively; a scalar and an array both match; booleans match `true` and `"true"` (and `false` also matches `""`, which Elasticsearch reads as false), and sort as Elasticsearch's 1 and 0, in `hit.sort` and `search_after` too.
@@ -324,6 +328,9 @@ What every install that adopts the package gets the same way:
 - A phrase matches within one value of an array, never across two, as Elasticsearch's position gap between values keeps them apart.
 - Missing values sort last in both directions, with Elasticsearch's stand-in sort values; keywords sort byte by byte.
 - `search_after` is strictly after the cursor, so ties at the cursor are skipped.
+- `more_like_this` takes the like documents' and texts' terms that pass `min_term_freq` and `min_doc_freq`, keeps the rarest `max_query_terms` (tf-idf, as Elasticsearch ranks them), needs `minimum_should_match` of them in common (30% by default, at least one), leaves the like documents out unless `include`, and scores each match by its shared terms' BM25 idf. When results sort by that score and the caller skips the count, it first scores only the documents sharing a rarer term, as Elasticsearch's MaxScore does, and keeps that page when it is exact.
+- `multi_match` matches a keyword field's whole value and a text field's words, every word in one field with `minimum_should_match: 100%`; with fuzziness, a word a field doesn't hold becomes the closest word it does, within the edits `AUTO` allows, chosen as Lucene does. A word with an apostrophe matches as a phrase of its parts, as Elasticsearch keeps it whole.
+- A should clause adds its own score times its boost, and a search sorted by a field computes no score, as Elasticsearch returns none.
 - A `function_score`'s own `boost` multiplies its query's score, never its functions' (so `boost_mode: replace` ignores it), before `min_score` is tested.
 - `hits.total` is exact, `_score` and `max_score` are null under a field sort, and each hit carries `sort` when the request sorted.
 
@@ -341,8 +348,11 @@ Every place where Postgres needs help to behave like Elasticsearch, what the eng
 | Test environments whose Elasticsearch documents were rewritten when they were copied. | `compareIgnoreFields` sets those fields aside in comparisons. | None; leave it empty in production. |
 | Documents Elasticsearch merged from many upserts, such as an index keyed by a name several components share. | A rebuild merges in source order, which can differ from the order the live upserts ran. Copy such documents from Elasticsearch once, or accept the difference. | Can differ for those documents. |
 | Ranking by `_score`: Postgres has no BM25. | Matched `should` clauses, weighted by boost, approximate it, and the answer is flagged `approximate`. Keep callers that sort by score on Elasticsearch until they are checked. | The order can differ. |
-| `more_like_this`, `multi_match` (with or without fuzziness), `nested` queries and any field inside a nested object, `geo_*`, text fields with an analyzer other than `standard`, fields with a `null_value` or `index: false`, sorts on fields with `doc_values: false`, dates in a format other than `strict_date_optional_time`, `epoch_millis`, `epoch_second`, `yyyy` or `yyyy-MM-dd`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
+| `more_like_this` on several fields, text or normalized fields, or a big index's unlisted field; `multi_match` types other than `best_fields`, fuzziness other than `AUTO` with `max_expansions: 1`, or fields without word lists; `nested` queries and any field inside a nested object, `geo_*`, text fields with an analyzer other than `standard`, fields with a `null_value` or `index: false`, sorts on fields with `doc_values: false`, dates in a format other than `strict_date_optional_time`, `epoch_millis`, `epoch_second`, `yyyy` or `yyyy-MM-dd`, aggregations, `dis_max`, `match_phrase_prefix`, wildcard patterns other than `*`, named time zones. | Refused with a reason, so Elasticsearch answers; the census counts them. | None. |
 | Documents a builder can't build (a missing child component, no URL). | Counted as failed in backfills and repairs. | Same as Elasticsearch: neither store has them. |
+| Elasticsearch picks and scores `more_like_this` terms per shard. | The engine uses the whole index's counts from `search.terms`, recounted by each repair run (a term first seen in between counts 1), and marks the translation approximate. | Close scores can order a little differently. |
+| Elasticsearch picks a fuzzy spelling per shard. | The engine picks one spelling per field from the whole index's words. | For a word few documents hold, Elasticsearch can also match close words on the shards without it; `multi_match` scores are approximate. |
+| A term or word no document holds any more stays in `search.terms` or `search.words`. | It matches nothing. | A typo can be corrected to a word no document holds any more, where Elasticsearch would pick one still in use. |
 | Full-text analyzers differ: Elasticsearch's standard analyzer, Postgres's `simple` configuration. | Lowercase words, no stemming, on both sides. | Can differ on URLs and some punctuation. |
 | An exact `hits.total` costs Postgres a second query, which is slow over a whole site. | A caller that never reads the total passes `total: false`, and Postgres skips the count. | None for those callers; others get exact totals. |
 | A phrase match on a full-text field builds the text-search form of every row it checks. | A text field declared as a column stores its text-search form, with a GIN index. | Same answers. |
