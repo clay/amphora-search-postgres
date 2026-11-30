@@ -6,6 +6,7 @@
 
 const expect = require('chai').expect;
 const { PGlite } = require('@electric-sql/pglite');
+const { pg_trgm: trigrams } = require('@electric-sql/pglite/contrib/pg_trgm');
 const searchPostgres = require('..');
 const translator = require('../lib/translator');
 const values = require('../lib/values');
@@ -115,6 +116,20 @@ function siteOrCrosspost(site) {
 
 const NO_SUBSITE = { exists: { field: 'subsite' } };
 const NEWEST = { sort: [{ date: 'desc' }] };
+
+/**
+ * A search box's request, as a site's search page sends it: one multi_match over headlines, tags and author names,
+ * typos corrected to the closest word.
+ *
+ * @param {string} text - what was typed
+ * @param {Object} [options] - more multi_match options
+ * @returns {Object} the request, sorted by id
+ */
+function searchBox(text, options = {}) {
+  return { index: 'articles', body: { query: { multi_match: Object.assign({ query: text, fields: ['headline', 'tags', 'authors.normalized'],
+    fuzziness: 'AUTO', max_expansions: 1 }, options) }, sort: [{ _id: 'asc' }] } };
+}
+
 const CASES = [
   ['site, no subsite, date desc', articleBool({ filter: { term: { site: 'news' } }, must_not: [NO_SUBSITE] }, NEWEST), ['a1', 'a6', 'a2', 'a5']],
   ['site + crossposts', articleBool({ must_not: [NO_SUBSITE], filter: siteOrCrosspost('news') }, NEWEST), ['a1', 'a6', 'a2', 'a4', 'a5']],
@@ -212,6 +227,14 @@ const CASES = [
   ['a2', 'a3', 'a6']],
   ['more like this needs terms in enough documents', { index: 'articles', body: {
     query: { more_like_this: { fields: ['tags'], like: [{ _id: 'a1' }], min_term_freq: 1, min_doc_freq: 5 } } } }, []],
+  ['a search box finds a word in any of its fields', searchBox('screen'), ['a1']],
+  ['a search box corrects a typo to the closest word a field holds', searchBox('screan'), ['a1']],
+  ['a search box matches a keyword field\'s whole value, typo and all', searchBox('comedi'), ['a1']],
+  ['a search box matches a normalized name, one typo away', searchBox('Jane Dee'), ['a1', 'a7']],
+  ['a search box finds a long word two typos away through its trigrams', searchBox('crosspsted'), ['a4']],
+  ['a search box needing every word finds them in one field', searchBox('press release', { minimum_should_match: '100%' }), ['a2']],
+  ['a search box needing every word in one field finds none split across fields', searchBox('press comedy', { minimum_should_match: '100%' }),
+    []],
   ['a disabled object keeps its contents unindexed', articleBool({ filter: { term: { 'extra.note': 'secret' } } }), []],
   ['exists on a disabled object matches nothing', articleBool({ filter: { exists: { field: 'extra' } } }), []],
   ['must_not clauses alone match the rest', articleBool({ must_not: [{ term: { tags: 'tv' } }] }), ['a4', 'a5', 'a7', 'a9']],
@@ -258,7 +281,7 @@ describe('postgres', function () {
   }
 
   before(async () => {
-    const driver = pgliteDriver(db = new PGlite());
+    const driver = pgliteDriver(db = new PGlite({ extensions: { pg_trgm: trigrams } }));
     const elastic = { put: () => Promise.resolve(), update: () => Promise.resolve(), batch: () => Promise.resolve(), del: () => Promise.resolve() };
 
     engine = searchPostgres.create({ indices: fixtures.indices(), migrations: fixtures.MIGRATIONS, pg: { driver }, settings: { write: true } });
@@ -285,10 +308,10 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
-        'schema_migrations', 'terms']);
+        'schema_migrations', 'terms', 'words']);
     });
 
     it('keep every GIN index\'s pending list at 64 kB', async () => {
@@ -303,7 +326,7 @@ describe('postgres', function () {
       const columns = await db.query(`SELECT column_name FROM information_schema.columns
         WHERE table_schema = 'search' AND table_name = 'articles' AND is_generated = 'ALWAYS' ORDER BY column_name`);
 
-      expect(columns.rows.map(row => row.column_name)).to.have.length(17);
+      expect(columns.rows.map(row => row.column_name)).to.have.length(18);
       expect(engine.checkColumns()).to.eql([]);
     });
   });
@@ -329,15 +352,16 @@ describe('postgres', function () {
       });
     });
 
-    it('read stored columns wherever the query touches a declared field', () => {
-      CASES.forEach(([name, query]) => {
-        const sql = engine.translate(query, { now: NOW }).sql;
+    it('read stored columns wherever the query touches a declared field', async () => {
+      for (const [name, query] of CASES) {
+        // The SQL the reader ran, with what it looked up first.
+        const sql = (await engine.reader.search(query, { now: NOW }))._readModel.sql;
         const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors\.normalized|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
           .test(JSON.stringify(query.body));
 
         // A query that can match nothing reads no field at all.
-        expect(sql.includes('d.f_') || !touched || sql.includes(' WHERE FALSE '), name).to.equal(true);
-      });
+        expect(sql.includes('d.f_') || !touched || / WHERE (FALSE|\(FALSE( OR FALSE)*\)) /.test(sql), name).to.equal(true);
+      }
     });
 
     it('rank a filter-weight function_score\'s primary matches first, then the secondary ones', async () => {

@@ -19,7 +19,8 @@ ALTER TABLE search.articles
   ADD COLUMN IF NOT EXISTS f_feeds text[] GENERATED ALWAYS AS (search.es_true_keys(doc->'feeds')) STORED,
   ADD COLUMN IF NOT EXISTS f_code text GENERATED ALWAYS AS (search.es_keyword_up_to((doc->>'code'), 4)) STORED,
   ADD COLUMN IF NOT EXISTS f_codes text[] GENERATED ALWAYS AS (search.es_keywords_up_to(doc->'codes', 4)) STORED,
-  ADD COLUMN IF NOT EXISTS f_has_codes boolean GENERATED ALWAYS AS ((cardinality(search.es_keywords_up_to(doc->'codes', 4)) > 0)) STORED;
+  ADD COLUMN IF NOT EXISTS f_has_codes boolean GENERATED ALWAYS AS ((cardinality(search.es_keywords_up_to(doc->'codes', 4)) > 0)) STORED,
+  ADD COLUMN IF NOT EXISTS f_headline_tsv tsvector GENERATED ALWAYS AS (search.es_tsvector(doc->'headline')) STORED;
 
 CREATE INDEX IF NOT EXISTS articles_f_date_idx ON search.articles (f_date DESC NULLS LAST, id);
 CREATE INDEX IF NOT EXISTS articles_f_publish_time_idx ON search.articles (f_publish_time DESC NULLS LAST, id);
@@ -36,5 +37,6 @@ CREATE INDEX IF NOT EXISTS articles_f_crosspost_idx ON search.articles USING gin
 CREATE INDEX IF NOT EXISTS articles_f_feeds_idx ON search.articles USING gin (f_feeds) WITH (gin_pending_list_limit = 64);
 CREATE INDEX IF NOT EXISTS articles_f_code_idx ON search.articles (f_code);
 CREATE INDEX IF NOT EXISTS articles_f_codes_idx ON search.articles USING gin (f_codes) WITH (gin_pending_list_limit = 64);
+CREATE INDEX IF NOT EXISTS articles_f_headline_tsv_idx ON search.articles USING gin (f_headline_tsv) WITH (gin_pending_list_limit = 64);
 
 ANALYZE search.articles;

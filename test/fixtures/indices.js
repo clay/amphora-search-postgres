@@ -19,10 +19,11 @@ function indices() {
       columns: [
         'date', 'publishTime', 'site', 'subsite', 'canonicalUrl', 'pageUri', 'tags', 'normalizedTags', 'syndicatedUrl',
         { field: 'syndicatedUrl', as: 'exists' }, 'authors.normalized', 'secondaryAttribution.normalized',
-        { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }, 'code', 'codes', { field: 'codes', as: 'exists' }
+        { field: 'crosspost', as: 'flags' }, { field: 'feeds', as: 'flags' }, 'code', 'codes', { field: 'codes', as: 'exists' }, 'headline'
       ],
       arrayPrefix: false,
       termLists: ['tags'],
+      wordLists: ['headline', 'tags', 'authors.normalized'],
       multiValuedDates: ['eventDates']
     },
     authors: {
