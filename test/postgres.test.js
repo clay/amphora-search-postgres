@@ -517,6 +517,8 @@ describe('postgres', function () {
       await engine.writer.put('products', 'bigger', { title: 'Bigger', price: 1e20 });
       await engine.writer.put('products', 'negative-zero', { title: 'Negative zero', price: '-0.0' });
       await engine.writer.put('products', 'zero', { title: 'Zero', price: 0 });
+      await engine.writer.put('products', 'infinite', { title: 'Infinite', price: ['1e400', 1] });
+      await engine.writer.put('products', 'two', { title: 'Two', price: 2 });
 
       try {
         expect(await ids(engine, products({ term: { price: '9007199254740993' } }))).to.eql(['exact']);
@@ -526,7 +528,10 @@ describe('postgres', function () {
           .to.eql([[1, 'next'], [9007199254740992, 'exact']]);
         // A value no number reads from, which Elasticsearch leaves out under ignore_malformed, isn't there.
         expect(await ids(engine, products({ exists: { field: 'price' } })))
-          .to.have.members(['next', 'exact', 'huge', 'bigger', 'negative-zero', 'zero']);
+          .to.have.members(['next', 'exact', 'huge', 'bigger', 'negative-zero', 'zero', 'infinite', 'two']);
+        // Elasticsearch leaves 1e400 out, so the sum is 1, ahead of 2.
+        expect(await ids(engine, { index: 'products', body: { query: { ids: { values: ['infinite', 'two'] } },
+          sort: [{ price: { order: 'asc', mode: 'sum' } }] } })).to.eql(['infinite', 'two']);
 
         // Elasticsearch tells -0.0 from 0, ordering it just below.
         const zeros = { ids: { values: ['negative-zero', 'zero', 'next'] } };
@@ -549,7 +554,7 @@ describe('postgres', function () {
         expect(all.hits.hits.map(hit => hit.sort[0])).to.eql([2 ** 63, 1e20, 'Infinity']);
       } finally {
         await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\', \'huge\', \'bigger\', '
-          + '\'negative-zero\', \'zero\')');
+          + '\'negative-zero\', \'zero\', \'infinite\', \'two\')');
       }
     });
 
