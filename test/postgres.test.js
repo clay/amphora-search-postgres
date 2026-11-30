@@ -509,6 +509,18 @@ describe('postgres', function () {
       }
     });
 
+    it('correct a typo to a keyword value one character away, whatever the character', async () => {
+      await db.query('INSERT INTO search.words (index_name, field, word) VALUES ($1, $2, $3)', ['articles', 'tags', 'CAT']);
+
+      try {
+        const spelled = (await engine.reader.search(searchBox('BAT'), { now: NOW }))._readModel.params;
+
+        expect(JSON.stringify(spelled)).to.include('"CAT"');
+      } finally {
+        await db.query('DELETE FROM search.words WHERE index_name = $1 AND field = $2 AND word = $3', ['articles', 'tags', 'CAT']);
+      }
+    });
+
     it('filter _source and answer counts and mget', async () => {
       const sourced = await engine.reader.search(articleBool({ filter: { ids: { values: ['a1'] } } },
         { _source: { include: ['canonicalUrl', 'feeds.rss'] } }), { now: NOW });
@@ -692,7 +704,7 @@ describe('postgres', function () {
     it('copy an index without a source from Elasticsearch, then remove what Elasticsearch doesn\'t have', async () => {
       const copied = 'example.com/_components/product/instances/es1@published';
       const pages = [[{ _id: copied, _source: { title: 'Copied one', tags: ['es'] }, sort: [copied] }], []];
-      const es = { search: async ({ body }) => ({ hits: { hits: pages[body.search_after ? 1 : 0] } }) };
+      const es = { indices: { refresh: async () => ({}) }, search: async ({ body }) => ({ hits: { hits: pages[body.search_after ? 1 : 0] } }) };
       const indices = fixtures.indices();
 
       delete indices.products.source;

@@ -155,7 +155,7 @@ Builds one engine. Nothing is shared between two engines in one process.
 | `reader.explain(query)` | The plan Postgres runs a search with, under `EXPLAIN (ANALYZE, BUFFERS)`: the search runs for real, read-only. |
 | `compare({ op, query, total, explain })` | Runs one request on both backends and compares the answers; `explain: true` adds the plan Postgres ran the search with. |
 | `parity(index, { sample })` | Counts both sides and compares the newest documents of each. |
-| `backfill(index, { source, since, until, limit })` | Fills an index's table from its source; an index without one, or `source: 'elasticsearch'`, is copied from Elasticsearch's own records, then rows Elasticsearch doesn't have are removed. |
+| `backfill(index, { source, since, until, limit })` | Fills an index's table from its source; an index without one, or `source: 'elasticsearch'`, is copied from Elasticsearch's own records, then rows Elasticsearch doesn't have are removed. The copy notes the time and refreshes the index first, so it sees every write Elasticsearch acknowledged before then, and it never overwrites or removes a row a live write reached since. |
 | `startRepairs()` | Starts the hourly repair timer; each tick does nothing unless the `reconcile` switch is on. |
 | `repair.runOnce({ lookbackHours })` | One repair run now. |
 | `migrate()` | Applies pending migrations and makes every index's table. |
