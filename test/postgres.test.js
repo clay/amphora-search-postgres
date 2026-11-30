@@ -238,6 +238,7 @@ const CASES = [
   ['a search box matches a keyword field\'s whole value, typo and all', searchBox('comedi'), ['a1']],
   ['a search box matches a normalized name, one typo away', searchBox('Jane Dee'), ['a1', 'a7']],
   ['a search box finds a long word two typos away through its trigrams', searchBox('crosspsted'), ['a4']],
+  ['a search box lowers the trigram floor for a word two typos away sharing few trigrams', searchBox('polticis'), ['a7']],
   ['a search box needing every word finds them in one field', searchBox('press release', { minimum_should_match: '100%' }), ['a2']],
   ['a search box needing every word in one field finds none split across fields', searchBox('press comedy', { minimum_should_match: '100%' }),
     []],
