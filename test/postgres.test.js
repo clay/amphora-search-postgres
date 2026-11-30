@@ -324,7 +324,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'long_terms', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -339,6 +339,13 @@ describe('postgres', function () {
 
       expect(rows[0]).to.eql({ keywords: ['news', 'deep', 'top'], numbers: ['1000', '5', '0.5', '7'], present: false, overlong: [],
         flags: ['a', 'b'], keys: ['x', 'z'] });
+    });
+
+    it('give a flags column the true keys of an array of objects too, as Elasticsearch flattens it', async () => {
+      const { rows } = await db.query('SELECT search.es_true_keys(\'[{"news": true}, [{"x": "true", "y": false}]]\'::jsonb) AS keys, '
+        + 'search.es_true_keys(\'{"b": true, "a": [true], "c": false}\'::jsonb) AS object');
+
+      expect(rows[0]).to.eql({ keys: ['news', 'x'], object: ['a', 'b'] });
     });
 
     it('read a negative zero as Java does, from a string or a negative value too small for a double', async () => {
