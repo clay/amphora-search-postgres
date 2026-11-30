@@ -118,7 +118,7 @@ Builds one engine. Nothing is shared between two engines in one process.
 
 | Option | What it is |
 |---|---|
-| `indices` | Index name (without prefix) → index options, below. Only these indices are copied, each into `search.<name>` with `-` as `_`; two names that would share a table are refused. |
+| `indices` | Index name (without prefix) → index options, below. Only these indices are copied, each into `search.<name>` with `-` as `_`. Two names that would share a table are refused, and so is a name over 48 characters, since Postgres keeps only 63 bytes of a name and would cut the names built from its table short. |
 | `prefix` | The prefix amphora-search puts before index names (its `ELASTIC_PREFIX`). |
 | `pg` | Postgres: `connectionString` or `host`, `port`, `user`, `password`, `database`, `ssl`; `readPool` (5) and `writePool` (3) connections; `readTimeoutMs` (1000, the default when the switch names none) and `writeTimeoutMs` (5000); `applicationName`; `driver`, a module shaped like `pg`. |
 | `migrations` | A folder, or a list of folders, of the site's own migrations. |
@@ -218,7 +218,7 @@ To add them, save the generated migration among the site's migrations (adding a 
 node -e "process.stdout.write(require('./search/engine').columnsMigration('articles'))" > search/postgres-migrations/003_article_columns.sql
 ```
 
-The generated migration also adds one index per column; indexes don't change answers, so the site can tune them. Then keep a test like this, which fails when a declaration and its migration drift apart:
+The generated migration also adds one index per column; indexes don't change answers, so the site can tune them. A column name, chosen or built from the field, must fit in the 63 bytes Postgres keeps of a name, and an index name that wouldn't fit ends in a hash of the whole name instead, so two never become one. Then keep a test like this, which fails when a declaration and its migration drift apart:
 
 ```js
 it('stores exactly what the translator would compute', () => {
