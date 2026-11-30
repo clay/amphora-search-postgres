@@ -25,7 +25,8 @@ const ARTICLES = [
   { id: 'a4', site: 'style', tags: 'fashion', date: '2026-11-20T00:00:00Z', canonicalUrl: 'http://www.example.org/article/a4.html',
     crosspost: { news: true }, featureTypes: { feature: 'true' }, headline: 'Crossposted fashion',
     contributors: { name: 'Cy', role: 'photo', share: 100 }, eventDates: '2024-06-01' },
-  { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—' },
+  { id: 'a5', site: 'news', tags: ['movies'], canonicalUrl: 'http://www.example.com/article/a5.html', headline: 'No date at all', teaser: '—',
+    authors: ['Mary Jane', 'Smith Jones'] },
   { id: 'a6', site: 'news', tags: ['tv', 'drama'], date: '2026-11-25T08:00:00-05:00', canonicalUrl: 'http://www.example.com/article/a6.html',
     syndicatedUrl: '', headline: 'Same date as a1', slug: 'unmapped-slug', modifiedAt: '1700000500', wordCount: '5.0' },
   { id: 'a7', site: 'politics', tags: ['politics'], date: '2025-01-10', canonicalUrl: 'http://politics.example.com/a7.html',
@@ -147,6 +148,12 @@ const CASES = [
   ['numbers through an array of objects', articleBool({ filter: { range: { 'contributors.share': { gte: 50 } } } }), ['a3', 'a4']],
   ['exists through an array of objects', articleBool({ filter: { exists: { field: 'contributors.share' } } }), ['a3', 'a4']],
   ['boolean inside an array of objects', articleBool({ filter: { term: { 'featureTypes.news': true } } }), ['a1', 'a7']],
+  ['optional should next to a filter, counted', articleBool({ filter: { term: { site: 'news' } }, should: [{ term: { tags: 'comedy' } }] },
+    NEWEST), ['a1', 'a6', 'a3', 'a2', 'a5']],
+  ['phrase within one value of several', articleBool({ filter: { match_phrase: { authors: 'Mary Jane' } } }), ['a5']],
+  ['phrase never spans two values', articleBool({ filter: { match_phrase: { authors: 'Jane Smith' } } }), []],
+  ['range with no bounds needs a value', articleBool({ filter: { range: { date: { gte: null, lte: null } } } }, NEWEST),
+    ['a1', 'a6', 'a3', 'a2', 'a4', 'a7', 'a9']],
   ['range over every date of a multi-valued date', articleBool({ filter: { range: { eventDates: { gte: '2025-01-01' } } } }), ['a2']],
   ['range needs one date within every bound', articleBool({ filter: { range: { eventDates: { gte: '2022-01-01', lte: '2023-01-01' } } } }),
     []],
@@ -226,7 +233,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'package_migrations', 'products', 'schema_migrations']);
     });
@@ -264,7 +271,7 @@ describe('postgres', function () {
     it('read stored columns wherever the query touches a declared field', () => {
       CASES.forEach(([name, query]) => {
         const sql = engine.translate(query, { now: NOW }).sql;
-        const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
+        const touched = /site|tags|date|crosspost|feeds|canonicalUrl|authors\.normalized|secondaryAttribution|normalizedTags|syndicatedUrl|publishTime/
           .test(JSON.stringify(query.body));
 
         expect(sql.includes('d.f_') || !touched, name).to.equal(true);

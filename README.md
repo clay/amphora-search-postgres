@@ -317,7 +317,8 @@ What every install that adopts the package gets the same way:
 - Date math rounds as Elasticsearch does (`gte` and `lt` down, `gt` and `lte` up) in UTC or a fixed offset; a `gt` or `lte` date that leaves out its time means its last millisecond, and adding months stops at the month's last day.
 - Dates are read with the query's `format`, else the field's mapping format, and a number is read as its text. An epoch value with a time zone other than UTC is refused, as Elasticsearch refuses it.
 - A number field with several values matches a range when one value is within every bound, and sorts by its values as the sort's `mode` says (the smallest ascending, the largest descending, by default).
-- `exists` matches any value but null and empty arrays, including text with no words.
+- `exists` matches any value but null and empty arrays, including text with no words, and a `range` with no bounds matches the documents holding a value.
+- A phrase matches within one value of an array, never across two, as Elasticsearch's position gap between values keeps them apart.
 - Missing values sort last in both directions, with Elasticsearch's stand-in sort values; keywords sort byte by byte.
 - `search_after` is strictly after the cursor, so ties at the cursor are skipped.
 - `hits.total` is exact, `_score` and `max_score` are null under a field sort, and each hit carries `sort` when the request sorted.

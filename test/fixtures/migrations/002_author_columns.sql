@@ -3,7 +3,7 @@
 -- the table once, under a lock that blocks writes until it is done.
 
 ALTER TABLE search.authors
-  ADD COLUMN IF NOT EXISTS f_name_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', search.es_text(doc->'name'))) STORED;
+  ADD COLUMN IF NOT EXISTS f_name_tsv tsvector GENERATED ALWAYS AS (search.es_tsvector(doc->'name')) STORED;
 
 CREATE INDEX IF NOT EXISTS authors_f_name_tsv_idx ON search.authors USING gin (f_name_tsv);
 
