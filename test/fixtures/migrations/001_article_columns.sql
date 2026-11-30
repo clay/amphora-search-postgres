@@ -39,4 +39,7 @@ CREATE INDEX IF NOT EXISTS articles_f_code_idx ON search.articles (f_code);
 CREATE INDEX IF NOT EXISTS articles_f_codes_idx ON search.articles USING gin (f_codes) WITH (gin_pending_list_limit = 64);
 CREATE INDEX IF NOT EXISTS articles_f_headline_tsv_idx ON search.articles USING gin (f_headline_tsv) WITH (gin_pending_list_limit = 64);
 
+-- Indexed flags of search.articles: GIN indexes on the expression the translator emits for their true keys.
+CREATE INDEX IF NOT EXISTS articles_feature_types_flags_idx ON search.articles USING gin (search.es_flags(doc->'featureTypes')) WITH (gin_pending_list_limit = 64);
+
 ANALYZE search.articles;

@@ -24,6 +24,7 @@ function indices() {
       arrayPrefix: false,
       termLists: ['tags'],
       wordLists: ['headline', 'tags', 'authors.normalized'],
+      indexedFlags: ['featureTypes'],
       multiValuedDates: ['eventDates']
     },
     authors: {

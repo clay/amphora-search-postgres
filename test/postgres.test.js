@@ -308,7 +308,7 @@ describe('postgres', function () {
     it('apply the package\'s, make every index\'s table, then apply the site\'s, once', async () => {
       const tables = await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema = \'search\' ORDER BY table_name');
 
-      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9], site: [1, 2, 3] });
+      expect(first.applied).to.eql({ package: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], site: [1, 2, 3] });
       expect(second.applied).to.eql({ package: [], site: [] });
       expect(tables.rows.map(row => row.table_name)).to.eql(['articles', 'authors', 'deletions', 'lists', 'package_migrations', 'products',
         'schema_migrations', 'terms', 'words']);
@@ -622,6 +622,28 @@ describe('postgres', function () {
       expect(run).to.include({ rewritten: 1, added: 0, deleted: 2, failed: 1 });
       expect(stored.rows.map(row => row.id)).to.eql(['example.com/_components/product/instances/x1@published']);
       expect(stored.rows[0].doc.tags).to.eql(['kitchen', 'sale']);
+    });
+
+    it('copy an index without a source from Elasticsearch, then remove what Elasticsearch doesn\'t have', async () => {
+      const copied = 'example.com/_components/product/instances/es1@published';
+      const pages = [[{ _id: copied, _source: { title: 'Copied one', tags: ['es'] }, sort: [copied] }], []];
+      const es = { search: async ({ body }) => ({ hits: { hits: pages[body.search_after ? 1 : 0] } }) };
+      const indices = fixtures.indices();
+
+      delete indices.products.source;
+
+      const copier = searchPostgres.create({ indices, pg: { driver: pgliteDriver(db) }, elasticsearch: () => es });
+
+      await later();
+
+      const job = await copier.backfill('products', { limit: 10 });
+      const stored = await db.query('SELECT id FROM search.products ORDER BY id');
+
+      expect(job).to.include({ source: 'elasticsearch', read: 1, written: 1, failed: 0 });
+      expect(job.removed).to.be.above(0);
+      expect(stored.rows.map(row => row.id)).to.eql([copied]);
+      expect((await db.query('SELECT count(*)::int AS n FROM search.deletions WHERE table_name = $1', ['search.products'])).rows[0].n)
+        .to.be.at.least(job.removed);
     });
 
     it('never replace a copy written, or bring back one deleted, after they read their source', async () => {
