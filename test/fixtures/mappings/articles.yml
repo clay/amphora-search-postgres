@@ -63,6 +63,10 @@ _doc:
     code:
       type: keyword
       ignore_above: 4
+      fields:
+        day:
+          type: date
+          format: yyyy-MM-dd
     codes:
       type: keyword
       ignore_above: 4
