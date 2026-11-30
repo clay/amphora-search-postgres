@@ -507,17 +507,30 @@ describe('postgres', function () {
       await engine.writer.put('products', 'exact', { title: 'Exact', price: '9007199254740993' });
       await engine.writer.put('products', 'next', { title: 'Next', price: [9007199254740994, 1] });
       await engine.writer.put('products', 'malformed', { title: 'Malformed', price: 'foo' });
+      await engine.writer.put('products', 'huge', { title: 'Huge', price: 2 ** 63 });
+      await engine.writer.put('products', 'bigger', { title: 'Bigger', price: 1e20 });
 
       try {
         expect(await ids(engine, products({ term: { price: '9007199254740993' } }))).to.eql(['exact']);
         expect(await ids(engine, products({ term: { price: 9007199254740992 } }))).to.eql(['exact']);
-        expect(await ids(engine, products({ range: { price: { gt: '9007199254740993' } } }))).to.eql(['next']);
+        expect(await ids(engine, products({ range: { price: { gt: '9007199254740993' } } }))).to.eql(['next', 'huge', 'bigger']);
         expect((await engine.reader.search(products({ ids: { values: ['exact', 'next'] } }), { now: NOW })).hits.hits.map(hit => hit.sort))
           .to.eql([[1, 'next'], [9007199254740992, 'exact']]);
         // A value no number reads from, which Elasticsearch leaves out under ignore_malformed, isn't there.
-        expect(await ids(engine, products({ exists: { field: 'price' } }))).to.eql(['next', 'exact']);
+        expect(await ids(engine, products({ exists: { field: 'price' } }))).to.eql(['next', 'exact', 'huge', 'bigger']);
+
+        // A price of 2^63 is a real cursor, not Long.MAX standing in for a missing price; a missing one sorts at infinity.
+        const page = { index: 'products', body: { query: { ids: { values: ['huge', 'bigger', 'malformed'] } }, sort: [{ price: 'asc' }], size: 1 } };
+        const first = await engine.reader.search(page, { now: NOW });
+        const second = await engine.reader.search(Object.assign({}, page, { body: Object.assign({}, page.body, { search_after: first.hits.hits[0].sort }) }),
+          { now: NOW });
+        const all = await engine.reader.search(Object.assign({}, page, { body: Object.assign({}, page.body, { size: 3 }) }), { now: NOW });
+
+        expect(first.hits.hits.map(hit => [hit._id, hit.sort])).to.eql([['huge', [2 ** 63]]]);
+        expect(second.hits.hits.map(hit => hit._id)).to.eql(['bigger']);
+        expect(all.hits.hits.map(hit => hit.sort[0])).to.eql([2 ** 63, 1e20, 'Infinity']);
       } finally {
-        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\')');
+        await db.query('DELETE FROM search.products WHERE id IN (\'exact\', \'next\', \'malformed\', \'huge\', \'bigger\')');
       }
     });
 
